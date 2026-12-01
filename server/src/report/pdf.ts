@@ -36,7 +36,9 @@ export async function reviewPdf(url: string, title: string): Promise<Uint8Array>
     await page.emulateMediaType('print');
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }]);
     await page.evaluateOnNewDocument(() => { try { localStorage.setItem('theme', 'light'); } catch { /* */ } });
-    await page.goto(url, { waitUntil: 'networkidle0', timeout: 90_000 });
+    // 'load' then a bounded idle wait: a long-lived request (e.g. a live-sync stream) must never block the export
+    await page.goto(url, { waitUntil: 'load', timeout: 90_000 });
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 30_000 }).catch(() => log.warn({ url }, 'review pdf: network not idle, printing anyway'));
     // full report renders chapters (.epr-sec); the executive brief renders pages (.xb-page)
     await page.waitForSelector('.epr-sec, .xb-page', { timeout: 60_000 });
     // let every chapter, chart and font settle; lazy blocks render on scroll

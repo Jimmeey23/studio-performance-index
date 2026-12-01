@@ -596,6 +596,8 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
       log.error({ model: m.name, err: (e as Error).message }, 'model build failed');
     }
   }
+  // data version: moves only when a model was actually rebuilt, so saved reports can tell they're stale
+  if (rebuilt.size || !(await db.tableExists('_data_version'))) await db.exec(`create or replace table _data_version as select now()::varchar as v`);
   await db.exec(`create or replace table _model_build as select * from (values ${reports
     .map((r) => `(${sqlString(r.model)}, ${sqlString(r.status)}, ${r.rows ?? 'null'}, ${r.duplicates ?? 'null'}, ${r.error ? sqlString(r.error.slice(0, 500)) : 'null'}, now())`)
     .join(',')}) t(model, status, rows, duplicates, error, built_at)`);
