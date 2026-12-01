@@ -10,7 +10,7 @@ import { MON, PRESETS, range } from '../lib/periods';
 import { ExportMenu } from '../components/report/ExportMenu';
 import { arrange, DEFAULT_LAYOUT, normLayout, type ReportData, type ReportInsights, type ReportLayout } from '../lib/report';
 
-type Saved = { insights: ReportInsights | null; layout: unknown; created_at: string; reused: boolean };
+type Saved = { insights: ReportInsights | null; layout: unknown; created_at: string; reused: boolean; stale?: boolean };
 type SavedReport = ReportData & { saved?: Saved };
 type HistoryItem = { id: string; label: string; scope: string; created_at: string; has_ai: boolean };
 
@@ -175,6 +175,7 @@ export default function Report() {
                 <span className="chip"><GitCompare size={12} />vs {data.period.prevLabel} · {data.period.ytdLabel} · {data.period.lyLabel}</span>
                 {aiLoading ? <span className="chip text-accent"><Loader2 size={12} className="animate-spin" />Writing executive commentary…</span>
                   : ins ? <span className="chip"><CheckCircle2 size={12} className="text-good" />{ins.source === 'ai' ? `Commentary by ${ins.model}` : 'Rule-based commentary'}{ins.verification ? ` · ${ins.verification.checked - ins.verification.unmatched.length}/${ins.verification.checked} figures traced` : ''}</span> : null}
+                {savedInfo?.stale && <span className="chip !text-bad" title="The studio data has been refreshed since this report was computed. Tick 'fresh' and generate again to recompute on current data."><AlertTriangle size={12} />Data refreshed since this report — figures may differ from live tabs</span>}
                 {savedInfo && <span className="chip"><Save size={12} />{savedInfo.reused ? 'Saved report' : 'Saved'} · {new Date(savedInfo.created_at.replace(' ', 'T')).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
                 {layoutState === 'saving' ? <span className="chip"><Loader2 size={12} className="animate-spin" />Saving layout…</span> : layoutState === 'saved' ? <span className="chip"><CheckCircle2 size={12} className="text-good" />Layout saved</span> : null}
                 <span className="ml-auto">Click any number for the records behind it · A4 pages, ready to export</span>

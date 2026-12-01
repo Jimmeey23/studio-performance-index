@@ -16,7 +16,7 @@ import * as EX from '../lib/exportReport';
 import { collectReadouts, readoutCsv, readoutJson, readoutMarkdown } from '../lib/readout';
 import {
   AlertTriangle, ArrowDownRight, ArrowUpRight, CalendarRange, Check, Filter, Flag, Lightbulb,
-  Link2, Loader2, Play, ChevronDown, MessageSquare, Pin, ScrollText, SlidersHorizontal, BookOpenText, ArrowLeft, ArrowRight, Pencil, PenLine, Printer, Download, Copy, FileText, Minus, RefreshCw, Sparkles, Target, Trash2, TrendingDown, TrendingUp, Trophy, Wand2, X, Headphones, SkipBack, SkipForward,
+  Link2, Loader2, Play, ChevronDown, MessageSquare, Pin, ScrollText, SlidersHorizontal, BookOpenText, ArrowLeft, ArrowRight, Pencil, PenLine, Printer, Download, Copy, FileText, Minus, RefreshCw, Sparkles, Target, Trash2, TrendingDown, TrendingUp, Trophy, Wand2, X, Headphones, ShieldCheck, SkipBack, SkipForward,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useMe } from '../App';
@@ -55,13 +55,18 @@ type Section = {
   discounts?: { verdict: string; kpis: { label: string; value: number | null; compare?: number | null; format: Format }[] };
   index?: { value: number | null; parts: { label: string; value: number | null; weight: number }[]; note: string };
   notes: Record<string, string>; ruleFindings: string[];
+  verdict?: Verdict; takeaways?: { kind: string; text: string }[]; ruleActions?: Rec[];
 };
+type Verdict = { tone: 'up' | 'down' | 'mixed' | 'flat'; label: string; why: string };
+type Verification = { checked: number; unmatched: string[] };
+type Integrity = { label: string; a: { label: string; value: number | null }; b: { label: string; value: number | null }; format: string; gap: number | null; ok: boolean; note: string };
 type Review = { id: string; generatedAt: string; request: { start: string; end: string; locations: string[] }; period: ReportPeriod; scope: string; cover: { photo: number; headlineKpis: Kpi[] };
   glance: { cards: Kpi[]; tables: Table[]; charts: Chart[]; lists: List[]; notes: Record<string, string> }; sections: Section[]; scorecard: Kpi[]; studios?: Table;
-  brief?: { conclusions: { section: string; area: string; status: 'on' | 'watch' | 'off'; text: string }[]; decisions: { section: string; area: string; priority: 'high' | 'medium'; decision: string; because: string; target: string; metric: string }[] } };
+  brief?: { conclusions: { section: string; area: string; status: 'on' | 'watch' | 'off'; text: string }[]; decisions: { section: string; area: string; priority: 'high' | 'medium'; decision: string; because: string; target: string; metric: string }[] };
+  dataVersion?: string; dataThrough?: { sales: string | null; classes: string | null }; integrity?: Integrity[]; caveats?: string[] };
 type Rec = { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low'; timeline?: string; kpi?: string; impact?: string };
-type SectionAI = { title?: string; lead?: string; edited?: boolean; headline: string; summary: string; insights: string[]; findings: string[]; recommendations: Rec[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
-type GlanceAI = { edited?: boolean; headline: string; tagline: string; summary: string; insights: string[]; highlights: { section: string; text: string }[]; watch: string[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
+type SectionAI = { title?: string; lead?: string; edited?: boolean; headline: string; summary: string; takeaways?: string[]; verdict?: Verdict; verification?: Verification; insights: string[]; findings: string[]; recommendations: Rec[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
+type GlanceAI = { edited?: boolean; headline: string; tagline: string; summary: string; takeaways?: string[]; verification?: Verification; insights: string[]; highlights: { section: string; text: string }[]; watch: string[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
 type PinItem = { id: string; part: string; block: Block; at: string };
 type Extras = { pins: PinItem[]; notes: ReviewNote[]; speaker?: Record<string, string>; ink?: InkStroke[] };
 type AI = { glance?: GlanceAI; sections: Record<string, SectionAI>; extras?: Partial<Extras> };
@@ -81,7 +86,7 @@ function Pins({ part, n }: { part: string; n: string }) {
   </>;
 }
 type Def = { id: string; label: string; description: string; formula: string; format: string; dataset: string; source: string; rule: string; caveat: string; direction: string };
-type Saved = { review: Review; ai: AI; created_at: string; updated_at: string; reused?: boolean; definitions?: Def[] };
+type Saved = { review: Review; ai: AI; created_at: string; updated_at: string; reused?: boolean; stale?: boolean; rebuiltFrom?: string; definitions?: Def[] };
 type HistoryItem = { id: string; label: string; scope: string; created_at: string; updated_at: string; ai_parts: number };
 
 type Base = 'prev' | 'ytd' | 'ly';
@@ -331,6 +336,36 @@ function useReveal() {
 }
 const Shimmer = ({ lines = 3 }: { lines?: number }) => <div className="epr-shimmer">{Array.from({ length: lines }, (_, i) => <i key={i} style={{ width: `${92 - i * 11}%` }} />)}</div>;
 const AUTHOR = 'Jimmeey G.';
+const VERDICT_CLS: Record<string, string> = { up: 'good', down: 'bad', mixed: 'mixed', flat: 'flat' };
+function VerdictChip({ v }: { v?: Verdict }) {
+  if (!v) return null;
+  return <span className={clsx('epr-verdict', VERDICT_CLS[v.tone])} title={v.why}>{v.tone === 'up' ? <TrendingUp size={12} /> : v.tone === 'down' ? <TrendingDown size={12} /> : <Minus size={12} />}{v.label}</span>;
+}
+/** Every figure in the AI text is checked against the computed data; anything that doesn't match is shown, never hidden. */
+function VerifyTag({ v }: { v?: Verification }) {
+  if (!v || !v.checked) return null;
+  return v.unmatched.length
+    ? <span className="epr-verify warn" title={`Figures not found in the computed data: ${v.unmatched.join(', ')}. Treat them with caution.`}><AlertTriangle size={11} />{v.unmatched.length} of {v.checked} figures unverified</span>
+    : <span className="epr-verify ok" title="Every figure in this commentary matches the computed data."><ShieldCheck size={11} />{v.checked} figures verified</span>;
+}
+function Takeaways({ items, title = 'Key takeaways', verify }: { items?: string[]; title?: string; verify?: Verification }) {
+  if (!items?.length) return null;
+  return <div className="epr-takeaways epr-rv"><div className="epr-card-h"><Target size={14} />{title}<span className="ml-auto"><VerifyTag v={verify} /></span></div><ol>{items.map((x, i) => <li key={i}>{x}</li>)}</ol></div>;
+}
+function DataIntegrity({ rv }: { rv: Review }) {
+  const checks = rv.integrity ?? []; const cav = rv.caveats ?? [];
+  if (!checks.length && !cav.length && !rv.dataThrough) return null;
+  return (
+    <div className="epr-integrity epr-rv">
+      <div className="epr-card-h"><ShieldCheck size={14} />Data integrity</div>
+      {rv.dataThrough && <p className="epr-small">Data through: sales {rv.dataThrough.sales ?? 'no records'} · class attendance {rv.dataThrough.classes ?? 'no records'} (period ends {rv.request.end}).</p>}
+      {checks.length > 0 && <table><thead><tr><th>Cross-check</th><th>Source A</th><th>Source B</th><th>Gap</th><th /></tr></thead><tbody>{checks.map((c) => (
+        <tr key={c.label} title={c.note}><td>{c.label}</td><td>{c.a.label} <b>{fmt(c.a.value, c.format as never)}</b></td><td>{c.b.label} <b>{fmt(c.b.value, c.format as never)}</b></td>
+          <td>{c.gap === null ? '—' : c.format === 'percent' ? `${(c.gap * 100).toFixed(1)} pp` : `${(c.gap * 100).toFixed(1)}%`}</td><td className={c.ok ? 'good' : 'bad'}>{c.ok ? 'Reconciles' : 'Check'}</td></tr>))}</tbody></table>}
+      {cav.length > 0 && <ul>{cav.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+    </div>
+  );
+}
 function AiTag({ ai, loading }: { ai?: { source: string; model?: string }; loading?: boolean }) {
   if (loading) return <span className="epr-aitag busy"><Loader2 size={11} className="animate-spin" />Writing…</span>;
   if (!ai) return null;
@@ -1039,7 +1074,8 @@ function ReviewDoc({ publicView }: { publicView: boolean }) {
   useEffect(() => { if (presenter && live && tool !== 'laser' && tool !== 'spot') emit({ t: 'ptr', tool: 'none' }); }, [tool, live]); // eslint-disable-line react-hooks/exhaustive-deps
   // viewers: follow
   useEffect(() => {
-    if (!rv || presenter) return;
+    // the server-side PDF printer must not hold an open stream, or the page never goes network-idle
+    if (!rv || presenter || IS_PDF) return;
     const es = new EventSource(`/api/public/review/${rv.id}/live`);
     es.onmessage = (m) => {
       let ev: Record<string, unknown>; try { ev = JSON.parse(m.data); } catch { return; }
@@ -1202,6 +1238,7 @@ function ReviewDoc({ publicView }: { publicView: boolean }) {
             <RMedia.Provider value={{ rid: rv.id, items: media, presenter, send: (st) => { if (rv && presenter) post({ t: 'media', ...st }); }, remote: mediaRemote }}><RNarr.Provider value={{ rid: rv.id, tracks: narr, presenter, send: (st) => { if (rv && presenter) post({ t: 'narr', ...st }); }, remote: narrRemote }}><RVideo.Provider value={{ rid: rv.id, available: vids.available, videos: vids.videos, retry: retryVideo, upload: uploadVideo, presenter, send: sendLive, remote }}><RBase.Provider value={{ base, P }}><RDrill.Provider value={drillApi}>
               {!brief && !building && !!roClips.length && <ReadoutIcons rid={rv.id} clips={roClips} root={mainRef} />}
               <div className="epr-main">
+                {saved?.stale && !publicView && <div className="epr-stale no-print"><AlertTriangle size={15} /><span>The studio data has been refreshed since this review was prepared, so its figures may differ from the live tabs.</span><button className="tool !h-8" onClick={refresh}><RefreshCw size={13} />Recompute on current data</button></div>}
                 {brief && !building ? <ExecBrief rv={rv} ai={ai} P={P} /> : <>
                 {visible.has('glance') && <Cover rv={rv} gl={gl} P={P} live={fresh.has('glance')} jump={jump} drill={drillApi} />}
                 {visible.has('glance') && <Glance rv={rv} ai={ai} gl={gl} P={P} base={base} live={fresh.has('glance')} busy={busy.has('glance')} canAi={!!me?.aiConfigured} onRewrite={() => writePart(rv.id, 'glance', true)} jump={jump} />}
@@ -1284,7 +1321,7 @@ function Cover({ rv, gl, P, live, jump, drill }: { rv: Review; gl?: GlanceAI; P:
       <div className="epr-cover-kpis">{rv.cover.headlineKpis.map((k, i) => { const t = tone(k, B.chg(k)); return (
         <div key={k.id} style={{ animationDelay: `${300 + i * 80}ms` }} {...clickable(drill ? () => drill.kpi(k) : undefined)}><span>{k.label}</span><b>{k.value === null ? '—' : <CountUp value={k.value} format={(n) => fmtK(n, k.format)} />}</b><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{t > 0 ? '▲' : t < 0 ? '▼' : '•'} {fmtDelta(B.chg(k), k.format)} <i>vs {B.label}</i></em></div>
       ); })}</div>
-      <div className="epr-cover-foot">Figures computed from synced studio data · Prepared by {AUTHOR} · Ref {rv.id.slice(0, 8).toUpperCase()}</div>
+      <div className="epr-cover-foot">Figures computed from synced studio data{rv.dataThrough?.sales ? ` (sales through ${rv.dataThrough.sales})` : ''} · Prepared by {AUTHOR} · Ref {rv.id.slice(0, 8).toUpperCase()}</div>
     </section>
   );
 }
@@ -1295,6 +1332,7 @@ function Glance({ rv, ai, gl, P, base, live, busy, canAi, onRewrite, jump }: { r
     <section id="epr-glance" data-spy className="epr-sec epr-build-in">
       <SectionHead n={1} total={rv.sections.length + 2} kicker="Overview" title={GLANCE_TITLE} lead={`${rv.scope} · ${P.label} — every key metric and finding from the sections that follow.`} right={<PartActions ai={gl} busy={busy} canAi={canAi} onRewrite={onRewrite} />} stats={[...rv.glance.cards, ...rv.scorecard.filter((k) => !rv.glance.cards.some((c) => c.id === k.id))]} vid="glance" />
       <Sub n="1.1" title="Executive summary" />
+      <Takeaways items={gl?.takeaways} title="What leadership needs to know" verify={gl?.verification} />
       <Analysis part="glance" ai={gl} live={live} label="Executive summary" fallback={[]} />
       <Sub n="1.2" full title="Headline numbers" note="Click any number for the records behind it" />
       <KpiGrid kpis={rv.glance.cards} base={base} P={P} />
@@ -1306,7 +1344,7 @@ function Glance({ rv, ai, gl, P, base, live, busy, canAi, onRewrite, jump }: { r
         const k = s.kpis[0]; const t = k ? tone(k, B.chg(k)) : 0;
         return (
           <div key={s.id} className={clsx('epr-hl epr-rv', t > 0 ? 'good' : t < 0 ? 'bad' : 'flat')} style={{ transitionDelay: `${i * 60}ms` }} {...clickable(() => jump(s.id))}>
-            <div className="epr-hl-head"><span className="n">{String(i + 2).padStart(2, '0')}</span><div className="t">{chTitle(s)}</div><span className="st" title={k ? `Based on ${k.label} vs ${B.label}` : undefined}>{k ? `${k.label} ${t > 0 ? 'improving' : t < 0 ? 'slipping' : 'steady'}` : 'Steady'}</span></div>
+            <div className="epr-hl-head"><span className="n">{String(i + 2).padStart(2, '0')}</span><div className="t">{chTitle(s)} <VerdictChip v={ai?.sections[s.id]?.verdict ?? s.verdict} /></div><span className="st" title={k ? `Based on ${k.label} vs ${B.label}` : undefined}>{k ? `${k.label} ${t > 0 ? 'improving' : t < 0 ? 'slipping' : 'steady'}` : 'Steady'}</span></div>
             {k && <div className="epr-hl-k"><b>{fmtK(k.value, k.format)}</b><span>{k.label}</span><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{fmtDelta(B.chg(k), k.format)} vs {B.label}</em></div>}
             {hi >= 0 ? <Ed as="p" part="glance" path={['highlights', hi, 'text']} value={h} /> : <p>{h ?? '…'}</p>}
             <span className="go">Read chapter <ArrowRight size={12} /></span>
@@ -1324,6 +1362,7 @@ function Glance({ rv, ai, gl, P, base, live, busy, canAi, onRewrite, jump }: { r
       {rv.scorecard?.length > 0 && <div className="epr-detail"><Scorecard kpis={rv.scorecard} P={P} /></div>}
       <div className="epr-detail epr-grid-1">{rv.glance.tables.slice(0, 4).map((t) => <TableCard key={t.id} t={t} part="glance" note={gl?.notes[t.id] ?? rv.glance.notes[t.id]} />)}</div>
       {rv.studios && rv.studios.result.rows.length > 1 && <div className="epr-detail"><TableCard t={{ ...rv.studios, title: rv.studios.title || 'Studio comparison' }} part="glance" note={rv.studios.note} /></div>}
+      <DataIntegrity rv={rv} />
       <Pins part="glance" n="1.+" />
     </section>
   );
@@ -1437,6 +1476,8 @@ function ReviewSectionView({ req, n, total, s, ai, live, busy, base, P, canAi, o
         headline={ai ? (live && !ed?.on ? <p><Words text={ai.headline} live /></p> : <Ed as="p" part={s.id} path={['headline']} value={ai.headline} />) : undefined} />
 
       <Sub n={`${n}.1`} title="Analysis" />
+      <div className="epr-verdict-row epr-rv"><VerdictChip v={ai?.verdict ?? s.verdict} />{(ai?.verdict ?? s.verdict) && <span>{(ai?.verdict ?? s.verdict)!.why}</span>}</div>
+      <Takeaways items={ai?.takeaways?.length ? ai.takeaways : s.takeaways?.map((t) => t.text)} verify={ai?.verification} />
       <Analysis part={s.id} ai={ai} live={live} label="Chapter summary" fallback={s.ruleFindings.slice(0, 3)} />
       <Sub n={`${n}.2`} full title="The numbers" note="Click any number for the records behind it" />
       <KpiGrid kpis={s.kpis} base={base} P={P} />
@@ -1474,7 +1515,7 @@ function ReviewSectionView({ req, n, total, s, ai, live, busy, base, P, canAi, o
       <Sub n={`${n}.${hasFeature || s.charts.length || s.tables.length ? 4 : 3}`} title="Findings & actions" />
       <div className="epr-close">
         <div className="epr-close-col epr-rv"><div className="epr-analysis-h"><Flag size={13} /><span>Key findings</span></div>{ai ? <ol className="epr-find">{ai.findings.map((x, i) => <li key={i}><span>{String(i + 1).padStart(2, '0')}</span><Ed as="p" part={s.id} path={['findings', i]} value={x} /></li>)}</ol> : <Shimmer lines={5} />}</div>
-        <div className="epr-close-col epr-rv"><div className="epr-analysis-h"><Target size={13} /><span>Recommended actions</span></div>{ai ? (ai.recommendations.length ? <Recs recs={ai.recommendations} part={s.id} /> : <p className="epr-small">Recommendations will appear here once the commentary is written.</p>) : <Shimmer lines={5} />}</div>
+        <div className="epr-close-col epr-rv"><div className="epr-analysis-h"><Target size={13} /><span>Recommended actions</span></div>{ai ? (ai.recommendations.length ? <Recs recs={ai.recommendations} part={s.id} /> : s.ruleActions?.length ? <Recs recs={s.ruleActions} part={s.id} /> : <p className="epr-small">No metric in this area is weak on two or more baselines, so no corrective action is flagged.</p>) : <Shimmer lines={5} />}</div>
       </div>
     </section>
   );
@@ -1503,6 +1544,7 @@ const trimTo = (t: string | undefined, max: number) => {
   return out;
 };
 const firstSentences = (t: string | undefined, n: number) => (t ?? '').replace(/\*\*|__|\*/g, '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+(?=[A-Z₹0-9])/).slice(0, n).join(' ');
+const TONE_STATUS = { up: 'on', flat: 'on', mixed: 'watch', down: 'off' } as const;
 function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
   const gl = ai?.glance;
   const all = (() => { const seen = new Set<string>(); return [...rv.cover.headlineKpis, ...rv.glance.cards, ...rv.scorecard, ...rv.sections.flatMap((s) => s.kpis)].filter((k) => k.value !== null && !seen.has(k.id) && seen.add(k.id)); })();
@@ -1514,19 +1556,28 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
   const drops = dir.filter((k) => tone(k, k.chg) < 0).sort((a, b) => Math.abs(b.chg!) - Math.abs(a.chg!)).slice(0, 4);
   // sustained trends: three consecutive periods moving the wrong / right way
   const trend = (k: Kpi) => { const v = (k.series ?? []).filter((x): x is number => x !== null).slice(-3); if (v.length < 3) return 0; const up = v[2] > v[1] && v[1] > v[0], dn = v[2] < v[1] && v[1] < v[0]; return up ? (k.higherIsBetter ? 1 : -1) : dn ? (k.higherIsBetter ? -1 : 1) : 0; };
-  const slipping = dir.filter((k) => trend(k) < 0).slice(0, 5); const building = dir.filter((k) => trend(k) > 0).slice(0, 5);
-  const improving = dir.filter((k) => tone(k, k.chg) > 0).length; const worsening = dir.filter((k) => tone(k, k.chg) < 0).length;
+  const slipping = dir.filter((k) => trend(k) < 0).slice(0, 5);
   const rows = rv.sections.map((s) => {
     const ks = s.kpis.filter((k) => k.chg !== null && k.higherIsBetter !== undefined);
     const good = ks.filter((k) => tone(k, k.chg) > 0).length; const r = ks.length ? good / ks.length : 0.5;
     const v = rv.brief?.conclusions.find((c) => c.section === s.id);
-    const status = v?.status ?? (r >= 0.6 ? 'on' : r >= 0.4 ? 'watch' : 'off');
     const a = ai?.sections[s.id];
-    return { s, a, status, good, n: ks.length, verdict: v?.text, headline: trimTo(a?.headline ?? gl?.highlights.find((x) => x.section === s.id)?.text ?? v?.text ?? s.ruleFindings[0], 200),
-      summary: firstSentences(a?.summary, 2), points: (a?.insights?.length ? a.insights : s.ruleFindings).slice(0, 2).map((x) => trimTo(x, 170)),
+    // the computed takeaways verdict leads; the older rule conclusion and the share of improving metrics are fallbacks
+    const vd = a?.verdict ?? s.verdict;
+    const status = vd ? TONE_STATUS[vd.tone] : v?.status ?? (r >= 0.6 ? 'on' : r >= 0.4 ? 'watch' : 'off');
+    const tk = (a?.takeaways?.length ? a.takeaways : (s.takeaways ?? []).filter((t) => t.kind !== 'caveat').map((t) => t.text));
+    const evidence = (s.takeaways ?? []).filter((t) => t.kind === 'driver' || t.kind === 'trend' || t.kind === 'risk').map((t) => t.text);
+    const caveat = (s.takeaways ?? []).find((t) => t.kind === 'caveat')?.text;
+    return { s, a, status, vd, good, n: ks.length, verdict: vd ? `${vd.label} — ${vd.why}` : v?.text, headline: trimTo(a?.headline ?? gl?.highlights.find((x) => x.section === s.id)?.text ?? v?.text ?? s.ruleFindings[0], 200),
+      summary: firstSentences(a?.summary, 2), points: (tk.length ? tk : a?.insights?.length ? a.insights : s.ruleFindings).slice(0, 3).map((x) => trimTo(x, 180)),
+      evidence: (evidence.length ? evidence : s.ruleFindings).slice(0, 2).map((x) => trimTo(x, 190)), caveat: caveat && trimTo(caveat, 160),
       key: s.kpis.filter((k) => k.value !== null).slice(0, 4) };
   });
   const STATUS = { on: 'On track', watch: 'Watch', off: 'Needs action' } as const;
+  // the bottom line: the AI's leadership takeaways when written, otherwise the computed area verdicts
+  const bottom = (gl?.takeaways?.length ? gl.takeaways : rows.filter((r) => r.vd && r.vd.tone !== 'flat').map((r) => `${chTitle(r.s)}: ${r.vd!.label.toLowerCase()} — ${r.vd!.why}`)).slice(0, 4).map((x) => trimTo(x, 230));
+  const ver = [gl?.verification, ...rv.sections.map((s) => ai?.sections[s.id]?.verification)].filter((v): v is Verification => !!v);
+  const checked = ver.reduce((n, v) => n + v.checked, 0); const unmatched = [...new Set(ver.flatMap((v) => v.unmatched))];
   const insights = (gl?.insights?.length ? gl.insights : rows.map((r) => r.headline)).slice(0, 8).map((x) => trimTo(x, 240));
   const risks = (gl?.watch ?? []).slice(0, 6).map((x) => trimTo(x, 200));
   const order = { high: 0, medium: 1, low: 2 } as const;
@@ -1537,11 +1588,14 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
     const sec = rv.sections.find((x) => x.id === d.section);
     return { title: d.decision, detail: d.because, because: d.because, owner: '', priority: d.priority as Rec['priority'], timeline: undefined as string | undefined, kpi: d.target, impact: undefined as string | undefined, chapter: sec ? chTitle(sec) : d.area, section: d.section };
   });
-  const decisions = [...aiDec, ...ruleDec].sort((a, b) => order[a.priority] - order[b.priority]).slice(0, 10);
+  const covered2 = new Set([...covered, ...ruleDec.map((d) => d.section)]);
+  const tkDec = rv.sections.filter((s) => !covered2.has(s.id)).flatMap((s) => (s.ruleActions ?? []).map((r) => ({ ...r, owner: normaliseOwner(r.owner), timeline: undefined as string | undefined, kpi: undefined as string | undefined, impact: undefined as string | undefined, chapter: chTitle(s), section: s.id, because: r.detail as string | undefined })));
+  const decisions = [...aiDec, ...ruleDec, ...tkDec].sort((a, b) => order[a.priority] - order[b.priority]).slice(0, 10);
   const counts = { on: rows.filter((r) => r.status === 'on').length, watch: rows.filter((r) => r.status === 'watch').length, off: rows.filter((r) => r.status === 'off').length };
   const verdictLine = counts.off ? `${counts.off} of ${rows.length} areas are off course and need a leadership decision now; ${counts.watch} more need watching.`
     : counts.watch ? `No area is off course, but ${counts.watch} of ${rows.length} show a weak spot to correct before it becomes a trend.` : `All ${rows.length} areas are on track — the priority is protecting and scaling what is working.`;
   const ranked = [...rows].sort((a, b) => ({ off: 0, watch: 1, on: 2 }[a.status as 'on'] - { off: 0, watch: 1, on: 2 }[b.status as 'on']));
+  const matters = ranked.filter((r) => (r.vd ? r.vd.tone !== 'flat' : r.status !== 'on')).slice(0, 3);
   const pages = 4; let pg = 0;
   const Foot = ({ right }: { right?: string }) => <footer className="xb-foot"><span>Page {++pg} of {pages}</span><span>{right ?? `${rv.scope} · ${P.label}`}</span></footer>;
   const Mover = ({ k }: { k: Kpi }) => <li><span className="xb-ml">{k.label}</span><span className="xb-v">{fmtK(k.value, k.format)}</span>{delta(k, k.chg)}<span className="xb-from">{k.prev !== null ? `from ${fmtK(k.prev, k.format)}` : ''}</span></li>;
@@ -1556,21 +1610,21 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
         <div className="xb-bl">
           <span className="xb-label">Bottom line</span>
           <p className="xb-head">{gl?.headline ?? verdictLine}</p>
-          {gl?.headline && <p className="xb-sum"><b>{verdictLine}</b></p>}
-          {(gl?.summary || gl?.tagline) && <p className="xb-sum">{firstSentences(gl?.summary || gl?.tagline, 4)}</p>}
+          {bottom.length ? <ul className="xb-take">{bottom.map((t, i) => <li key={i}>{t}</li>)}</ul> : <p className="xb-sum">{verdictLine}</p>}
+          {gl?.headline && bottom.length > 0 && <p className="xb-sum"><b>{verdictLine}</b></p>}
         </div>
-        <div className="xb-pulse">
-          <div><b>{improving}</b><span>metrics improved vs {P.prevLabel}</span></div>
-          <div><b>{worsening}</b><span>metrics worsened</span></div>
-          <div><b>{building.length}</b><span>on a 3-period upward run</span></div>
-          <div><b>{slipping.length}</b><span>on a 3-period slide</span></div>
-        </div>
-        <span className="xb-label">Conclusions</span>
-        <ul className="xb-concl">{ranked.map(({ s, status, verdict, headline }) => (
-          <li key={s.id}><span className={`xb-st ${status}`}>{STATUS[status as keyof typeof STATUS]}</span><p><b>{chTitle(s)}.</b> {verdict ?? headline}</p></li>))}
-        </ul>
+        <span className="xb-label">What matters, and why</span>
+        {!matters.length && <p className="xb-none">No area moved materially against the comparison periods.</p>}
+        <ol className="xb-wm">{matters.map(({ s, status, vd, headline, evidence, caveat }, i) => (
+          <li key={s.id}><span className="xb-wm-n">{i + 1}</span><div>
+            <p className="xb-wm-h"><b>{chTitle(s)}</b> <span className={`xb-st ${status}`}>{vd?.label ?? STATUS[status as keyof typeof STATUS]}</span></p>
+            <p className="xb-wm-c">{vd && headline.startsWith(`${vd.label}: `) ? headline.slice(vd.label.length + 2) : headline}</p>
+            {evidence.filter((e) => !headline.includes(e)).slice(0, 1).map((e, j) => <p key={j} className="xb-wm-e"><em>Evidence</em>{e}</p>)}
+            {caveat && <p className="xb-wm-e cv"><em>Caveat</em>{caveat}</p>}
+          </div></li>))}
+        </ol>
         <span className="xb-label">Decisions for leadership</span>
-        {decisions.length ? <ol className="xb-ins xb-decide">{decisions.slice(0, 5).map((d, i) => (
+        {decisions.length ? <ol className="xb-ins xb-decide">{decisions.slice(0, 4).map((d, i) => (
           <li key={i}><span>{i + 1}</span><p><b>{trimTo(d.title, 150)}</b>{d.because ? <> — because {trimTo(d.because.replace(/^because\s+/i, ''), 170)}</> : null}{d.kpi ? <span className="xb-from"> Target: {trimTo(d.kpi, 110)}{d.owner ? ` · Owner: ${d.owner}` : ''} · By {d.timeline ?? WHEN[d.priority]}</span> : null}</p></li>))}
         </ol> : <p className="xb-none">No area moved materially the wrong way — no corrective decision required this period; hold course.</p>}
         <Foot />
@@ -1606,11 +1660,10 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
       {/* ── page 3: area-by-area read ── */}
       <section className="xb-page">
         <span className="xb-label">Area-by-area read</span>
-        <div className="xb-areas">{rows.map(({ s, status, summary, points, key }) => (
+        <div className="xb-areas">{rows.map(({ s, status, vd, summary, points }) => (
           <article key={s.id} className="xb-ar">
-            <header><b>{chTitle(s)}</b><span className={`xb-st ${status}`}>{STATUS[status as keyof typeof STATUS]}</span></header>
-            {summary && <p className="xb-ar-sum">{summary}</p>}
-            <table className="xb-ar-k"><tbody>{key.map((k) => <tr key={k.id}><td>{k.label}</td><td className="xb-v">{fmtK(k.value, k.format)}</td><td>{delta(k, k.chg)}</td></tr>)}</tbody></table>
+            <header><b>{chTitle(s)}</b><span className={`xb-st ${status}`}>{vd?.label ?? STATUS[status as keyof typeof STATUS]}</span></header>
+            {(vd?.why || summary) && <p className="xb-ar-sum">{trimTo(vd?.why ?? summary, 160)}</p>}
             {!!points.length && <ul>{points.map((p, i) => <li key={i}>{p}</li>)}</ul>}
           </article>))}
         </div>
@@ -1635,7 +1688,12 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
           <thead><tr><th>Priority</th><th>Action</th><th>Owner</th><th>By</th><th>Measure of success</th></tr></thead>
           <tbody>{decisions.map((d, i) => <tr key={i}><td><span className={`xb-pr ${d.priority}`}>{d.priority}</span></td><td><span className="xb-dt">{trimTo(d.title, 140)}</span><span className="xb-from">{d.chapter}{d.because ? ` · ${trimTo(d.because, 120)}` : ''}</span></td><td>{d.owner || '—'}</td><td>{d.timeline ?? WHEN[d.priority]}</td><td>{trimTo([d.kpi, d.impact].filter(Boolean).join(' · '), 130) || '—'}</td></tr>)}</tbody>
         </table> : <p className="xb-none">Action plan not yet written for this review.</p>}
-        <p className="xb-note">Figures are computed from synced studio data for {P.label}; deltas compare with {P.prevLabel}, {P.lyLabel} and the {P.ytdLabel} monthly average. Area status reflects the share of that area's metrics moving in the right direction; a sustained run means three consecutive periods moving the same way. Switch to Full report for the analysis, charts and record-level detail behind every number.</p>
+        <ul className="xb-notes">
+          <li>Data through: sales {rv.dataThrough?.sales ?? 'n/a'}, class attendance {rv.dataThrough?.classes ?? 'n/a'}; period ends {rv.request.end}.</li>
+          {(rv.integrity?.length ?? 0) > 0 && <li className={rv.integrity!.some((c) => !c.ok) ? 'warn' : ''}>{rv.integrity!.some((c) => !c.ok) ? `Sources disagree on ${rv.integrity!.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', ')} — see the risks above.` : `Cross-source checks (${rv.integrity!.map((c) => c.label.toLowerCase()).join(', ')}) reconcile.`}</li>}
+          {checked > 0 && <li className={unmatched.length ? 'warn' : ''}>{unmatched.length ? `${unmatched.length} of ${checked} figures in the commentary could not be traced to the computed data (${unmatched.slice(0, 5).join(', ')}); treat them with caution.` : `All ${checked} figures in the commentary trace to the computed data.`}</li>}
+        </ul>
+        <p className="xb-note">Figures are computed from synced studio data for {P.label}; deltas compare with {P.prevLabel}, {P.lyLabel} and the {P.ytdLabel} monthly average. Area verdicts are computed from each area's metrics across all three baselines (structural vs seasonal, volume vs rate); a sustained run means three consecutive periods moving the same way. Switch to Full report for the analysis, charts and record-level detail behind every number.</p>
         <Foot right={`Prepared ${new Date(rv.generatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`} />
       </section>
     </div>
