@@ -1,0 +1,75 @@
+/* Executive Brief — a printed-memo aesthetic: paper, serif display, hairline rules, one accent. */
+.brf {
+  --brf-paper: #fbfaf7; --brf-ink: #17181c; --brf-ink-2: #4a4c55; --brf-ink-3: #8a8c94; --brf-rule: #e3e0d8; --brf-accent: #1f2a5c;
+  --brf-good: #1d7a4e; --brf-bad: #b4372f; --brf-mix: #a8650a;
+  --brf-serif: "Iowan Old Style", "Charter", "Source Serif Pro", Georgia, "Times New Roman", serif;
+  max-width: 880px; margin: 0 auto 40px; padding: 56px 64px 44px; background: var(--brf-paper); color: var(--brf-ink);
+  border: 1px solid var(--brf-rule); border-radius: 4px; box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 24px 60px -30px rgb(20 20 40 / .25);
+  font-size: 13.5px; line-height: 1.55; font-feature-settings: "tnum" 1, "lnum" 1;
+}
+.brf-k { font-size: 10px; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; color: var(--brf-accent); margin-bottom: 12px; display: flex; align-items: center; gap: 12px; }
+.brf-k::after { content: ''; flex: 1; height: 1px; background: var(--brf-rule); }
+.brf section { margin-top: 34px; }
+
+.brf-mast { display: flex; align-items: center; justify-content: space-between; padding-bottom: 14px; border-bottom: 2px solid var(--brf-ink); }
+.brf-mast img { height: 26px; }
+.brf-mast-r { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--brf-ink-3); }
+.brf-mast-r span:first-child { font-family: var(--brf-serif); font-size: 17px; letter-spacing: .02em; text-transform: none; color: var(--brf-ink); font-weight: 600; }
+.brf-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--brf-rule); font-size: 11.5px; color: var(--brf-ink-2); }
+.brf-meta i { width: 3px; height: 3px; border-radius: 50%; background: var(--brf-ink-3); }
+
+.brf-bl h1 { font-family: var(--brf-serif); font-size: 27px; line-height: 1.28; font-weight: 600; letter-spacing: -.01em; margin: 0 0 14px; color: var(--brf-ink); text-wrap: balance; }
+.brf-bl ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 7px; border-left: 2px solid var(--brf-accent); padding-left: 16px; }
+.brf-bl li { font-size: 14px; color: var(--brf-ink-2); }
+
+.brf table { width: 100%; border-collapse: collapse; }
+.brf-sc th { font-size: 9.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--brf-ink-3); text-align: left; padding: 0 8px 7px 0; border-bottom: 1px solid var(--brf-ink); }
+.brf-sc td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--brf-rule); color: var(--brf-ink-2); }
+.brf-sc td em { font-style: normal; font-size: 10px; color: var(--brf-ink-3); margin-left: 4px; }
+.brf-sc .n { text-align: right; white-space: nowrap; } .brf-sc .v { color: var(--brf-ink); font-weight: 700; }
+.brf-sc .sp { width: 120px; padding-left: 14px; }
+.brf-d { font-weight: 600; color: var(--brf-ink-3); } .brf-d.good { color: var(--brf-good); } .brf-d.bad { color: var(--brf-bad); }
+
+.brf-wm ol { list-style: none; margin: 0; padding: 0; }
+.brf-wm li { display: grid; grid-template-columns: 44px 1fr; gap: 6px; padding: 16px 0; border-bottom: 1px solid var(--brf-rule); break-inside: avoid; }
+.brf-wm li:first-child { padding-top: 4px; }
+.brf-wm-n { font-family: var(--brf-serif); font-size: 24px; line-height: 1; color: var(--brf-accent); font-weight: 600; }
+.brf-wm-h { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.brf-area { font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--brf-ink-3); }
+.brf-wm h3 { font-family: var(--brf-serif); font-size: 17px; line-height: 1.35; font-weight: 600; margin: 0 0 10px; color: var(--brf-ink); }
+.brf-wm dl { margin: 0; display: grid; gap: 5px; }
+.brf-wm dl > div { display: grid; grid-template-columns: 76px 1fr; gap: 10px; }
+.brf-wm dt { font-size: 9.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--brf-ink-3); padding-top: 3px; }
+.brf-wm dd { margin: 0; color: var(--brf-ink-2); }
+.brf-wm .tf dt { color: var(--brf-accent); } .brf-wm .tf dd { color: var(--brf-ink); }
+.brf-wm .cv dd { font-style: italic; color: var(--brf-ink-3); }
+.brf-own { color: var(--brf-ink-3); font-style: italic; }
+
+.brf-v { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; white-space: nowrap; color: var(--brf-ink-3); }
+.brf-v.up { color: var(--brf-good); } .brf-v.down { color: var(--brf-bad); } .brf-v.mixed { color: var(--brf-mix); }
+.brf-vd td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--brf-rule); vertical-align: top; }
+.brf-vd .a { width: 30%; font-weight: 600; color: var(--brf-ink); } .brf-vd .v { width: 18%; } .brf-vd .w { color: var(--brf-ink-2); }
+
+.brf-dc-g { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.brf-dc-i { padding: 14px 16px; background: #fff; border: 1px solid var(--brf-rule); border-top: 3px solid var(--brf-ink-3); break-inside: avoid; }
+.brf-dc-i.high { border-top-color: var(--brf-bad); } .brf-dc-i.medium { border-top-color: var(--brf-mix); } .brf-dc-i.low { border-top-color: var(--brf-good); }
+.brf-dc-i .t { display: flex; gap: 8px; font-size: 9.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--brf-ink-3); margin-bottom: 6px; }
+.brf-dc-i .t span { color: var(--brf-ink); }
+.brf-dc-i b { display: block; font-family: var(--brf-serif); font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.brf-dc-i p { margin: 0 0 8px; font-size: 12.5px; color: var(--brf-ink-2); }
+.brf-dc-i .o { font-size: 11px; color: var(--brf-ink-3); }
+
+.brf-notes { margin-top: 34px; }
+.brf-notes ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; font-size: 11px; color: var(--brf-ink-3); }
+.brf-notes li.warn { color: var(--brf-mix); }
+.brf-muted { color: var(--brf-ink-3); font-style: italic; }
+
+@media (max-width: 760px) { .brf { padding: 32px 22px; } .brf-dc-g { grid-template-columns: 1fr; } .brf-sc .sp { display: none; } }
+@media print {
+  body.brf-printing * { visibility: hidden; }
+  body.brf-printing .brf, body.brf-printing .brf * { visibility: visible; }
+  body.brf-printing .brf { position: absolute; left: 0; top: 0; width: 100%; }
+  html, body { height: auto !important; overflow: visible !important; }
+  .brf { box-shadow: none; border: 0; padding: 0; max-width: none; background: #fff; }
+  @page { size: A4; margin: 16mm 15mm; }
+}

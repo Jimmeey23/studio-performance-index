@@ -21,6 +21,7 @@ import { BRAND } from '../lib/brand';
 import { InteractiveChart } from '../components/blocks/Charts';
 import { AdvancedTable } from '../components/blocks/AdvancedTable';
 import { CountUp, Sparkline } from '../components/Animated';
+import { Brief } from '../components/review/Brief';
 import '../review.css';
 
 /* ── types (mirror server/src/report/review.ts) ── */
@@ -236,6 +237,8 @@ export default function Review({ embedded }: { embedded?: boolean }) {
   const [hist, setHist] = useState<HistoryItem[] | null>(null);
   const [histOpen, setHistOpen] = useState(false);
   const [base, setBase] = useState<Base>('prev');
+  const [view, setViewState] = useState<'brief' | 'full'>(() => (localStorage.getItem('epr.view') === 'full' ? 'full' : 'brief'));
+  const setView = (v: 'brief' | 'full') => { setViewState(v); try { localStorage.setItem('epr.view', v); } catch { /* */ } };
   const [active, setActive] = useState('cover');
   const [copied, setCopied] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -326,7 +329,9 @@ export default function Review({ embedded }: { embedded?: boolean }) {
         <div className="epr-bar-in">
           <div className="epr-bar-t"><Sparkles size={14} /><b>Executive Performance Review</b>{rv && P && <span>{P.label} · {rv.scope}</span>}</div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            {rv && <div className="epr-seg sm" title="Baseline used on every metric card"><button className={clsx(base === 'prev' && 'on')} onClick={() => setBase('prev')}>vs prev</button><button className={clsx(base === 'ytd' && 'on')} onClick={() => setBase('ytd')}>vs YTD avg</button><button className={clsx(base === 'ly' && 'on')} onClick={() => setBase('ly')}>vs last year</button></div>}
+            {rv && <div className="epr-seg sm" title="Brief: the two-page senior-management read. Full: every section, chart and table."><button className={clsx(view === 'brief' && 'on')} onClick={() => setView('brief')}>Brief</button><button className={clsx(view === 'full' && 'on')} onClick={() => setView('full')}>Full review</button></div>}
+            {rv && view === 'brief' && <button className="tool !h-9" onClick={() => { document.body.classList.add('brf-printing'); window.print(); setTimeout(() => document.body.classList.remove('brf-printing'), 500); }} title="Print or save the brief as PDF"><BookOpen size={14} />Print / PDF</button>}
+            {rv && view === 'full' && <div className="epr-seg sm" title="Baseline used on every metric card"><button className={clsx(base === 'prev' && 'on')} onClick={() => setBase('prev')}>vs prev</button><button className={clsx(base === 'ytd' && 'on')} onClick={() => setBase('ytd')}>vs YTD avg</button><button className={clsx(base === 'ly' && 'on')} onClick={() => setBase('ly')}>vs last year</button></div>}
             <div className="relative">
               <button className="tool !h-9" onClick={openHist}><History size={14} />Past reviews<ChevronDown size={13} /></button>
               {histOpen && (
@@ -355,7 +360,13 @@ export default function Review({ embedded }: { embedded?: boolean }) {
           {!loading && !rv && !setup && <div className="epr-empty"><Sparkles /><p>Pick a period and studio to prepare your first review.</p><button className="epr-go" onClick={() => setSetup(true)}>Get started</button></div>}
 
           {rv && saved?.stale && <div className="epr-stale no-print"><AlertTriangle size={15} /><span>The studio data has been refreshed since this review was prepared, so its figures may differ from the live tabs.</span><button className="tool !h-8" onClick={() => generate(true)} disabled={building}><RefreshCw size={13} />Recompute on current data</button></div>}
-          {rv && P && (
+          {rv && P && view === 'brief' && (
+            <div className="px-4 pt-2">
+              {busy.size > 0 && <div className="mx-auto mb-3 flex max-w-[880px] items-center gap-2 text-xs text-ink-3 no-print"><Loader2 size={12} className="animate-spin" />Writing commentary for {busy.size} part{busy.size > 1 ? 's' : ''} — the brief fills in as each lands.</div>}
+              <Brief rv={rv} gl={gl} ai={ai?.sections ?? {}} />
+            </div>
+          )}
+          {rv && P && view === 'full' && (
             <div className="epr-doc">
               {/* section rail */}
               <nav className="epr-rail no-print">{nav.map((n, i) => (
