@@ -12,6 +12,7 @@ import { metricById, modelById, DIMENSIONS } from '../semantic/metrics.js';
 import { executeTool } from '../ai/tools.js';
 import { planTopic, PlanSchema } from './topicPlanner.js';
 import { leadRules } from '../warehouse/rules.js';
+import { dataVersion } from '../warehouse/version.js';
 import { trainerScorecards, rankingTable, breakdownTable, contributionTable, conversionTable, mixTable, scoreChart, shareChart, revenueChart, excessChart, methodNotes, METHOD, trainerProfiles, trainerInsights, trainerHeadline, trainerAnswers, studioAnswer, WEIGHTS, type ScopeScore, type TrainerProfile } from '../analytics/trainerScore.js';
 import { leadChannelReport, LEAD_METHOD } from '../analytics/leadChannels.js';
 import type { AnalysisResult } from '../analytics/analyses.js';
@@ -92,6 +93,8 @@ export interface ReportSection {
 }
 export interface Report {
   id: string; generatedAt: string; request: ReportRequest;
+  /** warehouse data version the numbers were computed on (see warehouse/version.ts) */
+  dataVersion?: string;
   period: { start: string; end: string; label: string; days: number; months: number; prevStart?: string; prevEnd?: string; prevLabel: string; lyStart?: string; lyEnd?: string; lyLabel: string; ytdStart?: string; ytdEnd?: string; ytdLabel: string; ytdMonths: number; compareLabel: string; seriesLabels: string[] };
   scope: string; headline: Kpi[]; scorecard: Kpi[]; studios?: ReportTable; sections: ReportSection[];
   /** question-led reports: each question with the section that answers it */
@@ -243,6 +246,7 @@ const PLAYBOOK: Record<string, string> = {
 
 export async function buildReport(raw: unknown): Promise<Report> {
   const req = ReportRequestSchema.parse(raw);
+  const version = await dataVersion();   // read before querying: a sync mid-build leaves this older, so the next open rebuilds
   const results: AnyResult[] = [];
   const days = Math.round((d(req.end).getTime() - d(req.start).getTime()) / 864e5) + 1;
   const periodMonths = Math.max(1, Math.round(days / 30.44));
@@ -606,7 +610,7 @@ export async function buildReport(raw: unknown): Promise<Report> {
   for (const r of results) for (const x of r.definitions ?? []) defs.set(x.metric, { metric: x.metric, label: x.label, description: x.description });
 
   const report: Report = {
-    id: 'rep_' + crypto.randomBytes(5).toString('hex'), generatedAt: new Date().toISOString(), request: req, period,
+    id: 'rep_' + crypto.randomBytes(5).toString('hex'), generatedAt: new Date().toISOString(), dataVersion: version, request: req, period,
     scope: req.locations.length ? req.locations.join(', ') : 'All studios', headline: head, scorecard, studios, sections,
     appendix: { mom: { id: uid('t'), title: mom.title, result: mom }, definitions: [...defs.values()] },
     autoInsights: { highlights: ranked.filter((k) => score(k) > 0).slice(0, 5).map(line), concerns: concernsK.map(line),

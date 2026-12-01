@@ -15,7 +15,7 @@ import { BRAND } from '../lib/brand';
 import { arrange, DEFAULT_LAYOUT, normLayout, type ReportData, type ReportInsights, type ReportLayout } from '../lib/report';
 
 type Topic = { id: string; title: string; blurb: string };
-type Saved = { insights: ReportInsights | null; layout: unknown; created_at: string; reused: boolean };
+type Saved = { insights: ReportInsights | null; layout: unknown; created_at: string; reused: boolean; stale?: boolean };
 type SavedReport = ReportData & { saved?: Saved };
 type LibItem = { id: string; label: string; scope: string; created_at: string; has_ai: boolean; title: string | null; topics: string | null };
 type Depth = 'summary' | 'standard' | 'detailed';

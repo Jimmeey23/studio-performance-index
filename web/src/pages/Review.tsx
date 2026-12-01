@@ -9,7 +9,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import clsx from 'clsx';
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, BookOpen, CalendarRange, Check, ChevronDown, Filter, Flag, GraduationCap, History, IndianRupee, Lightbulb,
-  Link2, Loader2, MapPin, Minus, RefreshCw, Shapes, Sparkles, Target, Trash2, TrendingDown, TrendingUp, Trophy, UserMinus, Wand2, X, type LucideIcon,
+  Link2, Loader2, MapPin, Minus, ShieldCheck, RefreshCw, Shapes, Sparkles, Target, Trash2, TrendingDown, TrendingUp, Trophy, UserMinus, Wand2, X, type LucideIcon,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useMe } from '../App';
@@ -35,14 +35,19 @@ type Section = {
   spotlight?: { name: string; classes: number; checkins: number; avg: number | null; fill: number | null }[];
   index?: { value: number | null; parts: { label: string; value: number | null; weight: number }[]; note: string };
   notes: Record<string, string>; ruleFindings: string[];
+  verdict?: Verdict; takeaways?: { kind: string; text: string }[]; ruleActions?: Rec[];
 };
+type Verdict = { tone: 'up' | 'down' | 'mixed' | 'flat'; label: string; why: string };
+type Verification = { checked: number; unmatched: string[] };
+type Integrity = { label: string; a: { label: string; value: number | null }; b: { label: string; value: number | null }; format: string; gap: number | null; ok: boolean; note: string };
 type Review = { id: string; generatedAt: string; request: { start: string; end: string; locations: string[] }; period: ReportPeriod; scope: string; cover: { photo: number; headlineKpis: Kpi[] };
-  glance: { cards: Kpi[]; tables: Table[]; charts: Chart[]; lists: List[]; notes: Record<string, string> }; sections: Section[]; scorecard: Kpi[]; studios?: Table };
+  glance: { cards: Kpi[]; tables: Table[]; charts: Chart[]; lists: List[]; notes: Record<string, string> }; sections: Section[]; scorecard: Kpi[]; studios?: Table;
+  dataVersion?: string; dataThrough?: { sales: string | null; classes: string | null }; integrity?: Integrity[]; caveats?: string[] };
 type Rec = { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low' };
-type SectionAI = { headline: string; summary: string; insights: string[]; findings: string[]; recommendations: Rec[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
-type GlanceAI = { headline: string; tagline: string; summary: string; insights: string[]; highlights: { section: string; text: string }[]; watch: string[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
+type SectionAI = { headline: string; summary: string; takeaways?: string[]; verdict?: Verdict; verification?: Verification; insights: string[]; findings: string[]; recommendations: Rec[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
+type GlanceAI = { headline: string; tagline: string; summary: string; takeaways?: string[]; verification?: Verification; insights: string[]; highlights: { section: string; text: string }[]; watch: string[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string };
 type AI = { glance?: GlanceAI; sections: Record<string, SectionAI> };
-type Saved = { review: Review; ai: AI; created_at: string; updated_at: string; reused?: boolean };
+type Saved = { review: Review; ai: AI; created_at: string; updated_at: string; reused?: boolean; stale?: boolean; rebuiltFrom?: string };
 type HistoryItem = { id: string; label: string; scope: string; created_at: string; updated_at: string; ai_parts: number };
 
 const ICONS: Record<string, LucideIcon> = { IndianRupee, Activity, Filter, CalendarRange, GraduationCap, Shapes, UserMinus };
@@ -61,6 +66,36 @@ function useReveal() {
   return ref;
 }
 const Shimmer = ({ lines = 3 }: { lines?: number }) => <div className="epr-shimmer">{Array.from({ length: lines }, (_, i) => <i key={i} style={{ width: `${92 - i * 11}%` }} />)}</div>;
+const VERDICT_CLS: Record<string, string> = { up: 'good', down: 'bad', mixed: 'mixed', flat: 'flat' };
+function VerdictChip({ v }: { v?: Verdict }) {
+  if (!v) return null;
+  return <span className={clsx('epr-verdict', VERDICT_CLS[v.tone])} title={v.why}>{v.tone === 'up' ? <TrendingUp size={12} /> : v.tone === 'down' ? <TrendingDown size={12} /> : <Minus size={12} />}{v.label}</span>;
+}
+/** Every figure in the AI text is checked against the computed data; anything that doesn't match is shown, never hidden. */
+function VerifyTag({ v }: { v?: Verification }) {
+  if (!v || !v.checked) return null;
+  return v.unmatched.length
+    ? <span className="epr-verify warn" title={`Figures not found in the computed data: ${v.unmatched.join(', ')}. Treat them with caution.`}><AlertTriangle size={11} />{v.unmatched.length} of {v.checked} figures unverified</span>
+    : <span className="epr-verify ok" title="Every figure in this commentary matches the computed data."><ShieldCheck size={11} />{v.checked} figures verified</span>;
+}
+function Takeaways({ items, title = 'Key takeaways' }: { items?: string[]; title?: string }) {
+  if (!items?.length) return null;
+  return <div className="epr-takeaways epr-rv"><div className="epr-card-h"><Target size={14} />{title}</div><ol>{items.map((x, i) => <li key={i}>{x}</li>)}</ol></div>;
+}
+function DataIntegrity({ rv }: { rv: Review }) {
+  const checks = rv.integrity ?? []; const cav = rv.caveats ?? [];
+  if (!checks.length && !cav.length && !rv.dataThrough) return null;
+  return (
+    <div className="epr-integrity epr-rv">
+      <div className="epr-card-h"><ShieldCheck size={14} />Data integrity</div>
+      {rv.dataThrough && <p className="epr-small">Data through: sales {rv.dataThrough.sales ?? 'no records'} · class attendance {rv.dataThrough.classes ?? 'no records'} (period ends {rv.request.end}).</p>}
+      {checks.length > 0 && <table><thead><tr><th>Cross-check</th><th>Source A</th><th>Source B</th><th>Gap</th><th /></tr></thead><tbody>{checks.map((c) => (
+        <tr key={c.label} title={c.note}><td>{c.label}</td><td>{c.a.label} <b>{fmt(c.a.value, c.format as never)}</b></td><td>{c.b.label} <b>{fmt(c.b.value, c.format as never)}</b></td>
+          <td>{c.gap === null ? '—' : c.format === 'percent' ? `${(c.gap * 100).toFixed(1)} pp` : `${(c.gap * 100).toFixed(1)}%`}</td><td className={c.ok ? 'good' : 'bad'}>{c.ok ? 'Reconciles' : 'Check'}</td></tr>))}</tbody></table>}
+      {cav.length > 0 && <ul>{cav.map((c, i) => <li key={i}>{c}</li>)}</ul>}
+    </div>
+  );
+}
 function AiTag({ ai, loading }: { ai?: { source: string; model?: string }; loading?: boolean }) {
   if (loading) return <span className="epr-aitag busy"><Loader2 size={11} className="animate-spin" />Writing…</span>;
   if (!ai) return null;
@@ -319,6 +354,7 @@ export default function Review({ embedded }: { embedded?: boolean }) {
           {loading && !rv && <div className="epr-loading"><Loader2 className="animate-spin" />Opening your latest review…</div>}
           {!loading && !rv && !setup && <div className="epr-empty"><Sparkles /><p>Pick a period and studio to prepare your first review.</p><button className="epr-go" onClick={() => setSetup(true)}>Get started</button></div>}
 
+          {rv && saved?.stale && <div className="epr-stale no-print"><AlertTriangle size={15} /><span>The studio data has been refreshed since this review was prepared, so its figures may differ from the live tabs.</span><button className="tool !h-8" onClick={() => generate(true)} disabled={building}><RefreshCw size={13} />Recompute on current data</button></div>}
           {rv && P && (
             <div className="epr-doc">
               {/* section rail */}
@@ -343,20 +379,22 @@ export default function Review({ embedded }: { embedded?: boolean }) {
                     <div className="epr-cover-kpis">{rv.cover.headlineKpis.map((k) => { const t = tone(k, k.chg); return (
                       <div key={k.id}><span>{k.label}</span><b>{fmtK(k.value, k.format)}</b><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{fmtDelta(k.chg, k.format)} vs {P.prevLabel}</em></div>
                     ); })}</div>
-                    <div className="epr-cover-foot">Prepared {new Date(rv.generatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })} · figures computed from the synced studio data{gl?.source === 'ai' ? ` · commentary by ${gl.model ?? 'Claude'}` : ''}</div>
+                    <div className="epr-cover-foot">Prepared {new Date(rv.generatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })} · figures computed from the synced studio data{rv.dataThrough?.sales ? ` (through ${rv.dataThrough.sales})` : ''}{gl?.source === 'ai' ? ` · commentary by ${gl.model ?? 'Claude'}` : ''}</div>
                   </div>
                 </section>
 
                 {/* ── at a glance ── */}
                 <section id="epr-glance" data-spy className="epr-sec">
                   <SectionHead kicker="Overview" title="At a glance" icon={Sparkles} lead={`${rv.scope} · ${P.label} — every key metric and finding from the sections that follow.`} right={<PartActions part="glance" ai={gl} busy={busy.has('glance')} canAi={!!me?.aiConfigured} onRewrite={() => writePart(rv.id, 'glance', true)} />} />
+                  {gl ? <Takeaways items={gl.takeaways} title="What leadership needs to know" /> : <Shimmer lines={4} />}
+                  {gl && <div className="flex justify-end"><VerifyTag v={gl.verification} /></div>}
                   <div className="epr-grid-k8">{rv.glance.cards.map((k, i) => <KpiCard key={k.id} k={k} base={base} P={P} i={i} />)}</div>
                   <div className="epr-split">
                     <div className="epr-prose epr-rv">{gl ? gl.summary.split(/\n\s*\n/).map((p, i) => <p key={i} className={i === 0 ? 'lead' : ''}>{p}</p>) : <Shimmer lines={7} />}</div>
                     <div className="epr-insights epr-rv"><div className="epr-card-h"><Lightbulb size={14} />Key insights</div>{gl ? <ol>{gl.insights.map((x, i) => <li key={i}>{x}</li>)}</ol> : <Shimmer lines={5} />}</div>
                   </div>
                   <div className="epr-highlights">{rv.sections.map((s, i) => { const I = ICONS[s.icon] ?? Sparkles; const h = gl?.highlights.find((x) => x.section === s.id)?.text ?? ai?.sections[s.id]?.headline ?? s.ruleFindings[0]; return (
-                    <button key={s.id} className="epr-hl epr-rv" style={{ transitionDelay: `${i * 50}ms` }} onClick={() => jump(s.id)}><span className="ic"><I size={15} /></span><span className="t">{s.title}</span><p>{h ?? '…'}</p><span className="go">Read section →</span></button>
+                    <button key={s.id} className="epr-hl epr-rv" style={{ transitionDelay: `${i * 50}ms` }} onClick={() => jump(s.id)}><span className="ic"><I size={15} /></span><span className="t">{s.title} <VerdictChip v={ai?.sections[s.id]?.verdict ?? s.verdict} /></span><p>{h ?? '…'}</p><span className="go">Read section →</span></button>
                   ); })}</div>
                   {!!gl?.watch?.length && <div className="epr-watch epr-rv"><AlertTriangle size={15} /><div><b>Watch-outs</b><ul>{gl.watch.map((w, i) => <li key={i}>{w}</li>)}</ul></div></div>}
                   <div className="epr-grid-2">{rv.glance.charts.slice(0, 2).map((c, i) => <ChartCard key={c.id} c={c} i={i} note={gl?.notes[c.id] ?? rv.glance.notes[c.id]} loading={busy.has('glance')} />)}</div>
@@ -365,6 +403,7 @@ export default function Review({ embedded }: { embedded?: boolean }) {
                     {rv.glance.charts[2] && <ChartCard c={rv.glance.charts[2]} note={gl?.notes[rv.glance.charts[2].id] ?? rv.glance.notes[rv.glance.charts[2].id]} loading={busy.has('glance')} h={300} />}
                   </div>
                   <div className="epr-grid-2">{rv.glance.tables.slice(0, 4).map((t) => <TableCard key={t.id} t={t} rows={6} note={gl?.notes[t.id] ?? rv.glance.notes[t.id]} loading={busy.has('glance')} />)}</div>
+                  <DataIntegrity rv={rv} />
                 </section>
 
                 {/* ── sections ── */}
@@ -405,7 +444,9 @@ function ReviewSectionView({ s, ai, busy, base, P, canAi, onRewrite }: { s: Sect
   return (
     <section id={`epr-${s.id}`} data-spy className="epr-sec">
       <SectionHead kicker={s.kicker} title={s.title} icon={I} lead={s.lead} right={<PartActions part={s.id} ai={ai} busy={busy} canAi={canAi} onRewrite={onRewrite} />} />
-      <div className="epr-headline epr-rv">{ai ? <><Sparkles size={15} /><p>{ai.headline}</p></> : <Shimmer lines={1} />}</div>
+      <div className="epr-headline epr-rv">{ai ? <><Sparkles size={15} /><p>{ai.headline}</p><VerdictChip v={ai.verdict ?? s.verdict} /></> : <Shimmer lines={1} />}</div>
+      {ai ? <Takeaways items={ai.takeaways?.length ? ai.takeaways : s.takeaways?.map((t) => t.text)} /> : <Shimmer lines={3} />}
+      {ai && <div className="flex justify-end"><VerifyTag v={ai.verification} /></div>}
 
       {s.index && (
         <div className="epr-index epr-rv">
@@ -440,7 +481,7 @@ function ReviewSectionView({ s, ai, busy, base, P, canAi, onRewrite }: { s: Sect
 
       <div className="epr-grid-2">
         <div className="epr-card epr-rv"><div className="epr-card-h"><Flag size={14} />Findings</div>{ai ? <ul className="epr-find">{ai.findings.map((x, i) => <li key={i}>{x}</li>)}</ul> : <Shimmer lines={5} />}</div>
-        <div className="epr-card epr-rv"><div className="epr-card-h"><Target size={14} />Recommendations</div>{ai ? (ai.recommendations.length ? <Recs recs={ai.recommendations} /> : <p className="epr-small">Recommendations are written by the AI — turn it on in Settings to add them.</p>) : <Shimmer lines={5} />}</div>
+        <div className="epr-card epr-rv"><div className="epr-card-h"><Target size={14} />Recommendations</div>{ai ? (ai.recommendations.length ? <Recs recs={ai.recommendations} /> : s.ruleActions?.length ? <Recs recs={s.ruleActions} /> : <p className="epr-small">No metric in this area is weak on two or more baselines, so no corrective action is flagged.</p>) : <Shimmer lines={5} />}</div>
       </div>
     </section>
   );

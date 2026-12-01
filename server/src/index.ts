@@ -22,6 +22,7 @@ import * as reportStore from './report/store.js';
 import { generateInsights, rulesInsights } from './report/insights.js';
 import { buildReview, writeGlance, writeSection, REVIEW_SECTIONS, type ReviewAI } from './report/review.js';
 import * as reviewStore from './report/reviewStore.js';
+import { dataVersion, isStale, resetDataVersion } from './warehouse/version.js';
 import { detectAnomalies, forecast } from './analytics/analyses.js';
 import { syncFromGoogle, syncFromFiles, rebuildOnly, syncInProgress } from './ingest/pipeline.js';
 import { SOURCES } from './sources.js';
@@ -182,24 +183,25 @@ app.post('/api/report', wrap(async (req, res) => {
   const rq = ReportRequestSchema.parse(req.body);
   if (!fresh) {
     const saved = await reportStore.findByRequest(uid, reportStore.reqKey(rq));
-    if (saved) return res.json({ ...saved.data, id: saved.id, saved: { insights: saved.insights, layout: saved.layout, created_at: saved.created_at, reused: true } });
+    // reuse a saved report only if it was computed on the current data — otherwise its numbers disagree with the live tabs
+    if (saved && !isStale(saved.data.dataVersion, await dataVersion())) return res.json({ ...saved.data, id: saved.id, saved: { insights: saved.insights, layout: saved.layout, created_at: saved.created_at, reused: true, stale: false } });
   }
   const r = await buildReport(rq);
   const prev = await reportStore.latest(uid, rq.kind);     // carry the user's last layout forward (per report kind)
   await reportStore.saveNew(uid, r, req.body?.layout ?? prev?.layout ?? null);
   const { results, ...out } = r;
-  res.json({ ...out, saved: { insights: null, layout: req.body?.layout ?? prev?.layout ?? null, created_at: r.generatedAt, reused: false } });
+  res.json({ ...out, saved: { insights: null, layout: req.body?.layout ?? prev?.layout ?? null, created_at: r.generatedAt, reused: false, stale: false } });
 }));
 app.get('/api/report/topics', (_req, res) => { const o = appConfig().topics ?? {}; res.json(TOPICS.filter((t) => !o[t.id]?.hidden).map((t) => ({ ...t, title: o[t.id]?.title || t.title, blurb: o[t.id]?.blurb || t.blurb }))); });
 app.get('/api/report/latest', wrap(async (req, res) => {
   const s = await reportStore.latest(req.user!.id, req.query.kind === 'custom' ? 'custom' : 'executive');
-  res.json(s ? { ...s.data, id: s.id, saved: { insights: s.insights, layout: s.layout, created_at: s.created_at, reused: true } } : null);
+  res.json(s ? { ...s.data, id: s.id, saved: { insights: s.insights, layout: s.layout, created_at: s.created_at, reused: true, stale: isStale(s.data.dataVersion, await dataVersion()) } } : null);
 }));
 app.get('/api/report/saved', wrap(async (req, res) => res.json(await reportStore.list(req.user!.id, req.query.kind === 'custom' ? 'custom' : 'executive'))));
 app.get('/api/report/:id', wrap(async (req, res) => {
   const s = await reportStore.byId(req.user!.id, String(req.params.id));
   if (!s) return res.status(404).json({ error: 'Report not found' });
-  res.json({ ...s.data, id: s.id, saved: { insights: s.insights, layout: s.layout, created_at: s.created_at, reused: true } });
+  res.json({ ...s.data, id: s.id, saved: { insights: s.insights, layout: s.layout, created_at: s.created_at, reused: true, stale: isStale(s.data.dataVersion, await dataVersion()) } });
 }));
 app.put('/api/report/:id/layout', wrap(async (req, res) => { await reportStore.saveLayout(req.user!.id, String(req.params.id), req.body?.layout ?? null); res.json({ ok: true }); }));
 app.delete('/api/report/:id', wrap(async (req, res) => { await reportStore.remove(req.user!.id, String(req.params.id)); res.json({ ok: true }); }));
@@ -226,18 +228,29 @@ app.get('/api/review/sections', (_req, res) => res.json(REVIEW_SECTIONS));
 app.post('/api/review', wrap(async (req, res) => {
   const uid = req.user!.id; const body = { start: req.body?.start, end: req.body?.end, locations: Array.isArray(req.body?.locations) ? req.body.locations : [] };
   const key = reviewStore.reviewKey(body);
-  if (!req.body?.fresh) { const s = await reviewStore.findByKey(uid, key); if (s) { await reviewStore.touch(uid, s.review.id); return res.json({ ...s, reused: true }); } }
+  if (!req.body?.fresh) {
+    const s = await reviewStore.findByKey(uid, key);
+    // a saved review is reused only when computed on the current data; after a sync the numbers are rebuilt
+    if (s && !isStale(s.review.dataVersion, await dataVersion())) { await reviewStore.touch(uid, s.review.id); return res.json({ ...s, reused: true, stale: false }); }
+  }
   const rv = await buildReview(body);
   await reviewStore.saveNew(uid, key, rv);
-  res.json({ review: rv, ai: { sections: {} }, created_at: rv.generatedAt, updated_at: rv.generatedAt, reused: false });
+  res.json({ review: rv, ai: { sections: {} }, created_at: rv.generatedAt, updated_at: rv.generatedAt, reused: false, stale: false });
 }));
-app.get('/api/review/latest', wrap(async (req, res) => res.json(await reviewStore.latest(req.user!.id))));
+/** The landing review is always current: if the data has been refreshed since it was computed, it is rebuilt on the same request. */
+app.get('/api/review/latest', wrap(async (req, res) => {
+  const uid = req.user!.id; const s = await reviewStore.latest(uid);
+  if (!s || !isStale(s.review.dataVersion, await dataVersion())) return res.json(s ? { ...s, stale: false } : null);
+  const rv = await buildReview(s.review.request);
+  await reviewStore.saveNew(uid, reviewStore.reviewKey(rv.request), rv);
+  res.json({ review: rv, ai: { sections: {} }, created_at: rv.generatedAt, updated_at: rv.generatedAt, reused: false, stale: false, rebuiltFrom: s.review.id });
+}));
 app.get('/api/review/saved', wrap(async (req, res) => res.json(await reviewStore.list(req.user!.id))));
 app.get('/api/review/:id', wrap(async (req, res) => {
   const s = await reviewStore.byId(req.user!.id, String(req.params.id));
   if (!s) return res.status(404).json({ error: 'Review not found' });
   await reviewStore.touch(req.user!.id, s.review.id);   // the last one opened is the one shown next time
-  res.json(s);
+  res.json({ ...s, stale: isStale(s.review.dataVersion, await dataVersion()) });
 }));
 app.delete('/api/review/:id', wrap(async (req, res) => { await reviewStore.remove(req.user!.id, String(req.params.id)); res.json({ ok: true }); }));
 /** AI commentary per part ('glance' or a section id): written once and reused; `fresh` rewrites that part only. */
@@ -418,7 +431,7 @@ app.get('/api/sync/:id', wrap(async (req, res) => {
   const r = await wh.one<{ details: string }>(`select details from _sync_log where id = ?`, [req.params.id]);
   r ? res.json(parseJson(r.details)) : res.status(404).json({ error: 'Not found' });
 }));
-const afterSync = () => { insightsCache = null; domainCache.clear(); clearDashboards().catch(() => {}); clearCoverageCache(); learnedKnowledge(true).catch(() => {}); };
+const afterSync = () => { resetDataVersion(); insightsCache = null; domainCache.clear(); clearDashboards().catch(() => {}); clearCoverageCache(); learnedKnowledge(true).catch(() => {}); };
 app.post('/api/sync', adminOnly, wrap(async (req, res) => { const r = await syncFromGoogle({ force: !!req.body.force }); afterSync(); await audit(req.user!.id, 'sync', { status: r.status }); res.json(r); }));
 app.post('/api/sync/upload', adminOnly, upload.array('files', 10), wrap(async (req, res) => {
   const files = ((req.files as Express.Multer.File[]) ?? []).map((f) => ({ name: f.originalname, buffer: f.buffer }));

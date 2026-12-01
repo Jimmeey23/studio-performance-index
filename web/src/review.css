@@ -247,3 +247,22 @@
 .epr-shimmer i { display: block; height: 11px; border-radius: 6px; background: linear-gradient(90deg, var(--surface-2) 0%, color-mix(in srgb, var(--accent) 12%, var(--surface-2)) 50%, var(--surface-2) 100%); background-size: 200% 100%; animation: epr-sh 1.4s linear infinite; }
 @keyframes epr-sh { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .epr-end { text-align: center; padding: 30px 0 10px; font-size: 12px; color: var(--ink-3); letter-spacing: .08em; text-transform: uppercase; }
+
+/* conclusions & data integrity */
+.epr-takeaways { margin: 14px 0; padding: 16px 18px; border-radius: 16px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); }
+.epr-takeaways ol { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 8px; }
+.epr-takeaways li { font-size: 14px; line-height: 1.55; color: var(--ink); }
+.epr-verdict { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 2px 9px; border-radius: 99px; font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; vertical-align: middle; background: var(--surface-2); color: var(--ink-3); }
+.epr-verdict.good { color: var(--good); background: color-mix(in srgb, var(--good) 12%, var(--surface)); }
+.epr-verdict.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, var(--surface)); }
+.epr-verdict.mixed { color: #d97706; background: color-mix(in srgb, #d97706 12%, var(--surface)); }
+.epr-verify { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 650; padding: 2px 8px; border-radius: 99px; }
+.epr-verify.ok { color: var(--good); } .epr-verify.warn { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, var(--surface)); cursor: help; }
+.epr-integrity { margin-top: 16px; padding: 16px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); }
+.epr-integrity table { width: 100%; margin-top: 8px; font-size: 12.5px; border-collapse: collapse; }
+.epr-integrity th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); padding: 4px 6px; }
+.epr-integrity td { padding: 6px; border-top: 1px solid var(--line); color: var(--ink-2); }
+.epr-integrity td.good { color: var(--good); font-weight: 700; } .epr-integrity td.bad { color: var(--bad); font-weight: 700; }
+.epr-integrity ul { margin: 10px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-2); display: grid; gap: 4px; }
+.epr-stale { display: flex; align-items: center; gap: 10px; margin: 0 auto 12px; max-width: 1100px; padding: 10px 14px; border-radius: 12px; font-size: 13px; color: var(--ink); background: color-mix(in srgb, #d97706 12%, var(--surface)); border: 1px solid color-mix(in srgb, #d97706 35%, var(--line)); }
+.epr-stale span { flex: 1; }
