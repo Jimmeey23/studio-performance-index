@@ -578,6 +578,16 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
       // keep downstream models working with an empty-but-typed table if it existed before
       continue;
     }
+    // a dependency that was skipped or failed (and has no earlier copy) would only produce a confusing
+    // "table does not exist" error here — skip instead and name the real cause upstream
+    const absentDeps = [];
+    for (const d of m.deps ?? []) if (!(await db.tableExists(d))) absentDeps.push(d);
+    if (absentDeps.length) {
+      const why = absentDeps.map((d) => { const r = reports.find((x) => x.model === d); return r?.error ? `${d} (${r.error})` : d; });
+      reports.push({ model: m.name, status: 'skipped', error: `upstream model(s) not built: ${why.join('; ')}` });
+      if (!m.optional) log.warn({ model: m.name, absentDeps }, 'model skipped');
+      continue;
+    }
     const upstreamChanged = !changedRaw || rawTables.some((t) => changedRaw.has(t)) || (m.deps ?? []).some((d) => rebuilt.has(d))
       || !(await db.tableExists(m.name)) || m.name === 'dim_location';
     if (!upstreamChanged) { reports.push({ model: m.name, status: 'skipped', error: 'unchanged' }); continue; }
