@@ -43,6 +43,8 @@ export async function runQualityChecks(db: Db): Promise<QualityRow[]> {
   // 1. duplicates on declared grain
   for (const b of await db.all<{ model: string; duplicates: number; status: string; error: string }>(`select * from _model_build`)) {
     if (b.status === 'error') push({ check_id: `build:${b.model}`, severity: 'error', area: b.model, value: null, detail: `Model failed to build: ${b.error}` });
+    if (b.status === 'skipped' && b.error && b.error !== 'unchanged' && !MODELS.find((m) => m.name === b.model)?.optional)
+      push({ check_id: `build:${b.model}`, severity: 'error', area: b.model, value: null, detail: `Model not built: ${b.error}` });
     if (Number(b.duplicates) > 0) push({ check_id: `dupes:${b.model}`, severity: 'error', area: b.model, value: Number(b.duplicates), detail: `${b.duplicates} duplicate keys on the declared grain.` });
   }
 

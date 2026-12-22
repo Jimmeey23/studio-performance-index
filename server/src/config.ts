@@ -44,8 +44,11 @@ fs.mkdirSync(config.dataDir, { recursive: true });
 fs.mkdirSync(config.rawDir, { recursive: true });
 
 // Hosted deployments: paste the Google service-account JSON into GOOGLE_CREDENTIALS_JSON instead of shipping a file.
-if (process.env.GOOGLE_CREDENTIALS_JSON?.trim()) {
+// GOOGLE_APPLICATION_CREDENTIALS holding the JSON itself (instead of a path) is accepted the same way.
+const inlineJson = process.env.GOOGLE_CREDENTIALS_JSON?.trim()
+  || (process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim().startsWith('{') ? process.env.GOOGLE_APPLICATION_CREDENTIALS.trim() : '');
+if (inlineJson) {
   const file = path.join(config.dataDir, 'service-account.json');
-  fs.writeFileSync(file, process.env.GOOGLE_CREDENTIALS_JSON.trim(), { mode: 0o600 });
+  fs.writeFileSync(file, inlineJson, { mode: 0o600 });
   config.googleCredentialsFile = file;
 }

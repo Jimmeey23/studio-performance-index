@@ -62,7 +62,10 @@
       "match": [
         "pop-up",
         "pop up",
-        "popup"
+        "popup",
+        "play blue",
+        "out door",
+        "outdoor"
       ],
       "location": "Pop-up",
       "city": null,

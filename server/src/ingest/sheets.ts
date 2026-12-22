@@ -9,7 +9,7 @@ export interface TabData { headers: string[]; rows: string[][] }
 function auth() {
   if (!fs.existsSync(config.googleCredentialsFile)) {
     throw new Error(
-      `Google service-account key not found at ${config.googleCredentialsFile}. ` +
+      `Google service-account key not found at ${config.googleCredentialsFile.trim().startsWith('{') ? '(inline JSON — not shown)' : config.googleCredentialsFile.slice(0, 200)}. ` +
         'See README › "Connect Google Sheets".',
     );
   }
