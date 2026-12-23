@@ -465,14 +465,19 @@ export async function describeDataset(input: { dataset: string }) {
 }
 
 /* ───────────────────────────── Guarded SQL ───────────────────────────── */
-const FORBIDDEN = /\b(insert|update|delete|drop|create|alter|attach|detach|copy|pragma|install|load|export|import|call|set|truncate|replace|vacuum|checkpoint|grant|read_csv|read_parquet|read_json|glob|httpfs)\b/i;
-export async function runSql(input: { sql: string; purpose?: string }): Promise<AnalysisResult> {
+const FORBIDDEN = /\b(insert|update|delete|drop|create|alter|attach|detach|copy|pragma|install|load|export|import|call|set|reset|use|truncate|replace|vacuum|checkpoint|grant|revoke|summarize|describe|read_\w+|glob|httpfs|getenv|query|query_table|duckdb_\w+|pg_\w+|sqlite_\w+|iceberg_\w+|delta_scan|parquet_\w+|sniff_csv|current_setting|which_secret)\b/i;
+export async function runSql(input: { sql: string; purpose?: string; author?: 'assistant' | 'user' }): Promise<AnalysisResult> {
   const db = await warehouse();
   const s = input.sql.trim().replace(/;\s*$/, '');
   if (!/^(with|select)\b/i.test(s)) throw new QueryError('Only SELECT / WITH queries are allowed.');
   if (s.includes(';')) throw new QueryError('Only one statement is allowed.');
-  if (FORBIDDEN.test(s)) throw new QueryError('Query uses a forbidden keyword or function.');
-  const tables = [...s.matchAll(/\b(?:from|join)\s+([a-z_][a-z0-9_]*)/gi)].map((x) => x[1].toLowerCase());
+  const bare = s.replace(/'(?:[^']|'')*'/g, "''"); // ignore words inside string literals ('Pop-up', 'All Bengaluru', …)
+  const hit = bare.match(FORBIDDEN);
+  if (hit) throw new QueryError(`Query uses a forbidden keyword or function: ${hit[0]}`);
+  // DuckDB can scan files directly: FROM 'file.csv', FROM "x", JOIN read_csv(...). Only named models are allowed.
+  if (/\b(?:from|join)\s+['"]/i.test(s)) throw new QueryError('Tables must be referenced by name (fct_*, dim_*, stg_*), not by file path or quoted name.');
+  const tables = [...bare.matchAll(/\b(?:from|join)\s+([a-z_][a-z0-9_.]*)/gi)].map((x) => x[1].toLowerCase());
+  if (tables.some((x) => x.includes('.'))) throw new QueryError('Schema-qualified names are not allowed; use the model name (e.g. fct_sales).');
   const ctes = new Set([...s.matchAll(/\b([a-z_][a-z0-9_]*)\s+as\s*\(/gi)].map((x) => x[1].toLowerCase()));
   const bad = tables.filter((x) => !/^(fct_|dim_|stg_)/.test(x) && !ctes.has(x));
   if (bad.length) throw new QueryError(`Only curated models (fct_*, dim_*, stg_*) can be queried. Not allowed: ${bad.join(', ')}`);
@@ -481,11 +486,13 @@ export async function runSql(input: { sql: string; purpose?: string }): Promise<
   if (facts.length > 1 && !/group\s+by/i.test(s)) checks.push({ name: 'fan_out', passed: false, detail: `Joins ${facts.join(' + ')} without aggregation — row-level joins between fact tables can double count. Aggregate each table first.` });
   const rows = await db.all(`select * from (${s}) _q limit 1000`);
   const cols = rows[0] ? Object.keys(rows[0]) : [];
+  const numeric = (c: string) => rows.some((r) => typeof r[c] === 'number') && rows.every((r) => r[c] === null || typeof r[c] === 'number');
+  const who = input.author === 'user' ? 'Custom SQL written by a user' : 'Custom SQL written by the assistant';
   return {
     id: rid(), kind: 'sql', title: input.purpose ?? 'Custom query',
-    columns: cols.map((c) => ({ key: c, label: c, kind: typeof rows[0][c] === 'number' ? 'metric' : 'dimension', format: typeof rows[0][c] === 'number' ? 'number' : 'text' })),
-    rows, sql: [s], sources: facts.map((f) => f), definitions: [],
-    notes: ['Custom SQL written by the assistant against the curated models — check the logic in "How this was calculated".', ...(rows.length === 1000 ? ['Result capped at 1,000 rows.'] : [])],
+    columns: cols.map((c) => ({ key: c, label: c, kind: numeric(c) ? 'metric' : 'dimension', format: numeric(c) ? 'number' : 'text' })),
+    rows, sql: [s], sources: [...new Set(tables.filter((x) => !ctes.has(x)))], definitions: [],
+    notes: [`${who} against the curated models — check the logic in "How this was calculated".`, ...(rows.length === 1000 ? ['Result capped at 1,000 rows.'] : [])],
     checks, verified: checks.every((c) => c.passed), rowCount: rows.length,
   };
 }
