@@ -30,7 +30,7 @@ import { narrationFor } from './report/narration.js';
 import { readoutFor } from './report/readoutClips.js';
 import { mediaFor } from './report/media.js';
 import { dataVersion, isStale, resetDataVersion } from './warehouse/version.js';
-import { detectAnomalies, forecast } from './analytics/analyses.js';
+import { detectAnomalies, forecast, runSql } from './analytics/analyses.js';
 import { syncFromGoogle, syncFromFiles, rebuildOnly, syncInProgress } from './ingest/pipeline.js';
 import { SOURCES } from './sources.js';
 import { MODELS } from './warehouse/models.js';
@@ -268,6 +268,30 @@ app.get('/api/results/:id/csv', wrap(async (req, res) => {
   res.send('﻿' + csv);
 }));
 app.post('/api/query', wrap(async (req, res) => res.json(await runMetricsQuery(req.body))));
+/* ── SQL console: read-only queries over curated models (same guard as the assistant's run_sql) ── */
+app.get('/api/sql/schema', wrap(async (_req, res) => {
+  const db = await warehouse();
+  const rows = await db.all<{ table_name: string; column_name: string; data_type: string }>(
+    `select table_name, column_name, data_type from information_schema.columns where regexp_matches(table_name, '^(fct|dim|stg)_') order by table_name, ordinal_position`);
+  const tables: Record<string, { name: string; type: string }[]> = {};
+  for (const r of rows) (tables[r.table_name] ??= []).push({ name: r.column_name, type: r.data_type });
+  res.json(Object.entries(tables).map(([name, columns]) => ({ name, columns })));
+}));
+app.post('/api/sql', wrap(async (req, res) => {
+  const sql = String(req.body?.sql ?? '');
+  if (!sql.trim()) return res.status(400).json({ error: 'Enter a query.' });
+  if (sql.length > 20_000) return res.status(400).json({ error: 'Query is too long (20,000 characters max).' });
+  const t0 = Date.now();
+  try {
+    const r = await runSql({ sql, purpose: String(req.body?.title ?? '') || 'Custom query', author: 'user' });
+    log.info({ user: req.user?.email, rows: r.rowCount, ms: Date.now() - t0 }, 'sql console query');
+    res.json({ ...r, ms: Date.now() - t0 });
+  } catch (e) {
+    if (e instanceof QueryError) throw e;
+    // DuckDB parse/binder errors are the user's to fix: return them as 400 with the engine's message.
+    res.status(Number((e as { status?: number })?.status) || 400).json({ error: String((e as Error)?.message ?? e).replace(/^Error:\s*/, '') });
+  }
+}));
 app.get('/api/catalog', wrap(async (_req, res) => { const c = catalog(); res.json({ ...c, metrics: c.metrics.filter((m) => !appConfig().metrics?.[m.id]?.hidden), rules: loadRules() }); }));
 
 /* ── insights overview (cached) ───────────────────────────────────────── */

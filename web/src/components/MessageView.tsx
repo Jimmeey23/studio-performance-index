@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import clsx from 'clsx';
@@ -7,6 +7,8 @@ import { Logo } from './Animated';
 import type { Message } from '../lib/types';
 import { usePin } from '../lib/pin';
 import { BlockView } from './blocks/Blocks';
+import { ResultExportMenu } from './ResultExportMenu';
+import { snapshot } from '../lib/resultExport';
 import { api } from '../lib/api';
 
 function Steps({ steps, pending }: { steps: NonNullable<Message['steps']>; pending?: boolean }) {
@@ -55,6 +57,7 @@ function PlanCard({ plan, pending }: { plan: NonNullable<Message['plan']>; pendi
 
 export function MessageView({ m, onSaved }: { m: Message; onSaved?: () => void }) {
   const pin = usePin();
+  const rootRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
   if (m.role === 'user') {
@@ -81,7 +84,7 @@ export function MessageView({ m, onSaved }: { m: Message; onSaved?: () => void }
     setSaved(true); onSaved?.();
   };
   return (
-    <div className="fade-up">
+    <div className="fade-up" ref={rootRef}>
       <div className="mb-2 flex items-center gap-2">
         <Logo size={24} busy={m.pending} />
         <span className="text-xs font-medium text-ink-2">Analyst</span>
@@ -91,7 +94,7 @@ export function MessageView({ m, onSaved }: { m: Message; onSaved?: () => void }
       {m.plan && <PlanCard plan={m.plan} pending={m.pending} />}
       {m.steps && <Steps steps={m.steps} pending={m.pending} />}
       {m.error && <div className="mb-3 flex items-start gap-2 rounded-xl border border-bad/30 bg-bad/5 p-3 text-sm text-bad"><AlertTriangle size={16} className="mt-0.5 shrink-0" />{m.error}</div>}
-      {m.text && <div className="prose-answer"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>}
+      {m.text && <div className="prose-answer" data-export-text><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>}
       {m.pending && !m.text && !m.blocks?.length && (
         <div className="mt-2 space-y-2"><div className="shimmer h-4 w-2/3 rounded" /><div className="shimmer h-4 w-1/2 rounded" /></div>
       )}
@@ -101,7 +104,7 @@ export function MessageView({ m, onSaved }: { m: Message; onSaved?: () => void }
         const fus = (m.blocks ?? []).filter((b) => b.type === 'followups');
         return <>
           {pin && !m.pending && m.role === 'assistant' && !!m.text?.trim() && <button onClick={() => pin({ id: `t_${m.id}`, type: 'insights', title: 'From the assistant', items: [{ kind: 'observation', title: m.text.trim().split(/\n/)[0].replace(/[#*_`]/g, '').slice(0, 120), detail: m.text.trim().replace(/[#*_`]/g, '') }] })} className="chip mt-3 !h-7 hover:border-accent hover:text-accent" title="Add this written answer to a chapter"><Plus size={12} />Add answer to report</button>}
-          {!!main.length && <div className="mt-4 space-y-4">{main.map((b) => <div key={b.id} className="relative">{pin && !m.pending && b.type !== 'clarify' && <button onClick={() => pin(b)} className="chip mb-2 !h-7 hover:border-accent hover:text-accent" title="Add this to a chapter of the report"><Plus size={12} />Add to report</button>}<BlockView block={b} /></div>)}</div>}
+          {!!main.length && <div className="mt-4 space-y-4">{main.map((b) => <div key={b.id} className="relative" data-block={b.id}>{pin && !m.pending && b.type !== 'clarify' && <button onClick={() => pin(b)} className="chip mb-2 !h-7 hover:border-accent hover:text-accent" title="Add this to a chapter of the report"><Plus size={12} />Add to report</button>}<BlockView block={b} /></div>)}</div>}
           {!m.pending && !!details.length && <div className="mt-4 space-y-4">{details.map((b) => <BlockView key={b.id} block={b} />)}</div>}
           {!m.pending && !!fus.length && <div className="mt-5">{fus.slice(-1).map((b) => <BlockView key={b.id} block={b} />)}</div>}
         </>;
@@ -114,12 +117,23 @@ export function MessageView({ m, onSaved }: { m: Message; onSaved?: () => void }
           {m.ms && <span>{(m.ms / 1000).toFixed(1)}s</span>}
           <span className="flex-1" />
           <button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(true); setTimeout(() => setCopied(false), 1200); }} className={clsx('inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-surface-2 hover:text-ink')}>{copied ? <Check size={13} /> : <Copy size={13} />}Copy</button>
+          {(!!m.text || !!m.blocks?.some((b) => b.result)) && <ResultExportMenu title={exportTitle(m)} label="Export" className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-surface-2 hover:text-ink" parts={async () => {
+            const root = rootRef.current;
+            const text = root?.querySelector<HTMLElement>('[data-export-text]')?.innerHTML;
+            const blocks = (m.blocks ?? []).filter((b) => b.result && b.type !== 'details' && b.type !== 'followups');
+            return [
+              ...(text ? [{ title: '', html: text }] : []),
+              ...await Promise.all(blocks.map(async (b) => ({ title: b.title ?? b.result!.title ?? '', result: b.result, image: await snapshot(root?.querySelector<HTMLElement>(`[data-block="${b.id}"] [data-export-chart]`) ?? null) }))),
+            ];
+          }} />}
           <button onClick={save} disabled={saved} className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-surface-2 hover:text-ink disabled:text-good">{saved ? <Check size={13} /> : <BookmarkPlus size={13} />}{saved ? 'Saved' : 'Save report'}</button>
         </div>
       )}
     </div>
   );
 }
+
+const exportTitle = (m: Message) => (m.blocks?.find((b) => b.title)?.title ?? m.text?.split('\n').find((l) => l.trim())?.replace(/[#*_`>]/g, '').trim().slice(0, 80)) || 'Analysis';
 
 function Thinking({ text, live }: { text: string; live: boolean }) {
   const [open, setOpen] = useState(false);

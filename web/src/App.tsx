@@ -1,7 +1,7 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import clsx from 'clsx';
-import { FileText, BookMarked, Database, LogOut, Moon, Plus, Settings as SettingsIcon, Sigma, Sun, TrendingUp, Pin, Trash2, MessageSquare, PanelLeftClose, PanelLeftOpen, LayoutTemplate, ChevronDown, Search, Layers, PenTool, ShieldCheck, Gauge } from 'lucide-react';
+import { FileText, BookMarked, Database, LogOut, Moon, Plus, Settings as SettingsIcon, Sigma, Sun, TrendingUp, Pin, Trash2, MessageSquare, PanelLeftClose, PanelLeftOpen, LayoutTemplate, ChevronDown, Search, Layers, PenTool, ShieldCheck, Gauge, Terminal } from 'lucide-react';
 import { api } from './lib/api';
 import type { Conversation, Me, DomainMeta } from './lib/types';
 import { Logo } from './components/Animated';
@@ -27,6 +27,7 @@ const Report = lazy(() => import('./pages/Report'));
 const CustomReports = lazy(() => import('./pages/CustomReports'));
 const Designer = lazy(() => import('./pages/Designer'));
 const Admin = lazy(() => import('./pages/Admin'));
+const SqlConsole = lazy(() => import('./pages/SqlConsole'));
 const Review = lazy(() => import('./pages/Review'));
 const PageLoad = () => <div className="flex h-full items-center justify-center"><Logo size={40} busy /></div>;
 
@@ -85,6 +86,7 @@ function Shell() {
           <Route path="/reports/:id" element={<Page><Reports /></Page>} />
           <Route path="/data" element={<Page><DataSources /></Page>} />
           <Route path="/metrics" element={<Page><Metrics /></Page>} />
+          <Route path="/sql" element={<Page><SqlConsole /></Page>} />
           <Route path="/settings" element={<Page><Settings /></Page>} />
           <Route path="/admin" element={<Admin />} />
         </Routes></Suspense>
@@ -117,6 +119,7 @@ function Sidebar({ convs, refresh, collapsed, setCollapsed }: { convs: Conversat
   const dataAll = [
     { to: '/data', icon: Database, label: 'Data sources' },
     { to: '/metrics', icon: Sigma, label: 'Metrics & definitions' },
+    { to: '/sql', icon: Terminal, label: 'SQL console' },
     { to: '/settings', icon: SettingsIcon, label: 'Settings' },
     ...(me?.role === 'admin' ? [{ to: '/admin', icon: ShieldCheck, label: 'Admin console' }] : []),
   ];

@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
+import { ResultExportMenu } from '../ResultExportMenu';
+import { snapshot } from '../../lib/resultExport';
 import clsx from 'clsx';
-import { Activity, Gauge, IndianRupee, Timer, Users, Grid3x3, Filter, Table2 as TableIcon, LineChart as LineChartIcon, AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, Download, Eye, Info, Lightbulb, Maximize2, Minus, ShieldAlert, Sparkles, Table2, TrendingUp, Code2, ChevronRight, HelpCircle, CornerDownRight, BookOpen } from 'lucide-react';
+import { Activity, Gauge, IndianRupee, Timer, Users, Grid3x3, Filter, Table2 as TableIcon, LineChart as LineChartIcon, AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, Eye, Info, Lightbulb, Maximize2, Minus, ShieldAlert, Sparkles, Table2, TrendingUp, Code2, ChevronRight, HelpCircle, CornerDownRight, BookOpen } from 'lucide-react';
 import type { Block, Result } from '../../lib/types';
 import { fmt, fmtChange, fmtPeriod } from '../../lib/format';
 import { usePolarity } from '../../lib/catalog';
@@ -178,13 +180,15 @@ const iconBtn = 'rounded-lg p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink';
 export function BlockView({ block, onAsk, height }: { block: Block; onAsk?: () => void; height?: number }) {
   const [view, setView] = useState<'chart' | 'table'>('chart');
   const [expand, setExpand] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const r = block.result;
   if (block.type === 'insights') return <Frame title={block.title ?? 'Key insights'} icon={<Sparkles size={15} />}><Insights items={block.items ?? []} /></Frame>;
   if (block.type === 'clarify') return <Clarify block={block} />;
   if (block.type === 'followups') return <Followups questions={block.questions ?? []} />;
   if (block.type === 'details') return <Details block={block} />;
   if (!r) return null;
-  const download = <a key="dl" href={`/api/results/${r.id}/csv`} title="Download CSV" className={iconBtn}><Download size={15} /></a>;
+  const visual = ['chart', 'forecast_chart', 'heatmap', 'funnel'].includes(block.type) && (block.type === 'heatmap' || view === 'chart');
+  const download = <ResultExportMenu key="dl" title={block.title ?? r.title ?? 'Analysis'} parts={async () => [{ title: '', result: r, image: visual ? await snapshot(bodyRef.current?.querySelector<HTMLElement>('[data-export-chart]') ?? null) : undefined }]} />;
   const expandBtn = <button key="ex" title="Open in workspace" onClick={() => setExpand(true)} className={iconBtn}><Maximize2 size={15} /></button>;
   const toggle = <button key="tg" title={view === 'chart' ? 'Show table' : 'Show chart'} onClick={() => setView(view === 'chart' ? 'table' : 'chart')} className={iconBtn}>{view === 'chart' ? <Table2 size={15} /> : <BarChart3 size={15} />}</button>;
 
@@ -207,7 +211,7 @@ export function BlockView({ block, onAsk, height }: { block: Block; onAsk?: () =
   ];
   return (
     <>
-      <Frame title={block.title ?? r.title} result={r} actions={actions} kind={block.type}>{body()}</Frame>
+      <Frame title={block.title ?? r.title} result={r} actions={actions} kind={block.type}><div ref={bodyRef} data-export-chart={visual ? '' : undefined}>{body()}</div></Frame>
       <Modal open={expand} onClose={() => setExpand(false)} title={block.title ?? r.title} wide>
         <div className="space-y-6">
           {body(true)}
