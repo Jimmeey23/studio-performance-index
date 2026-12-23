@@ -54,7 +54,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response) =>
   fn(req, res).catch((e: Error) => {
     log.error({ path: req.path, err: e.message }, 'request failed');
-    if (!res.headersSent) res.status(e instanceof QueryError ? 400 : 500).json({ error: e.message });
+    if (!res.headersSent) res.status(e instanceof QueryError ? 400 : Number((e as { status?: number }).status) || 500).json({ error: e.message });
   });
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
@@ -276,6 +276,12 @@ app.get('/api/sql/schema', wrap(async (_req, res) => {
   const tables: Record<string, { name: string; type: string }[]> = {};
   for (const r of rows) (tables[r.table_name] ??= []).push({ name: r.column_name, type: r.data_type });
   res.json(Object.entries(tables).map(([name, columns]) => ({ name, columns })));
+}));
+app.post('/api/sql/assist', wrap(async (req, res) => {
+  const { sqlHelper } = await import('./ai/sqlHelper.js');
+  const out = await sqlHelper({ request: String(req.body?.request ?? ''), currentSql: req.body?.currentSql ? String(req.body.currentSql) : undefined, history: Array.isArray(req.body?.history) ? req.body.history : [] });
+  log.info({ user: req.user?.email, tested: out.tested }, 'sql helper query');
+  res.json(out);
 }));
 app.post('/api/sql', wrap(async (req, res) => {
   const sql = String(req.body?.sql ?? '');

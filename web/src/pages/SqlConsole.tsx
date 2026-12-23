@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
-import { AlertTriangle, ChevronDown, ChevronRight, Download, Loader2, Play, Save, Search, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, Loader2, Play, Save, Search, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { Result } from '../lib/types';
 import { Button, Card, PageHeader } from '../components/ui';
 import { DataTable } from '../components/blocks/DataTable';
 
 type Table = { name: string; columns: { name: string; type: string }[] };
+type HelperTurn = { role: 'user' | 'assistant'; text: string; sql?: string; title?: string; assumptions?: string[]; tested?: boolean; error?: string };
+type HelperOut = { sql: string; title: string; explanation: string; assumptions: string[]; tested: boolean; error?: string };
+const IDEAS = ['New clients by studio and month for the last 6 months, with conversion % and average LTV, plus totals', 'Top 20 trainers by attended visits last quarter with average class fill', 'Revenue by product category and studio for this financial year, with share of total'];
 type SavedQuery = { id: string; title: string; sql: string; saved_at: string };
 
 const STORE = 'p57:sql-console:saved';
@@ -37,6 +40,26 @@ export default function SqlConsole() {
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [saved, setSaved] = useState<SavedQuery[]>(loadSaved);
+  const [ask, setAsk] = useState('');
+  const [turns, setTurns] = useState<HelperTurn[]>([]);
+  const [thinking, setThinking] = useState(false);
+  const generate = async (text = ask) => {
+    const request = text.trim();
+    if (!request || thinking) return;
+    setThinking(true); setAsk('');
+    const history = turns.map((t) => ({ role: t.role, text: t.text, sql: t.sql }));
+    setTurns((t) => [...t, { role: 'user', text: request }]);
+    try {
+      const out = await api<HelperOut>('/api/sql/assist', { method: 'POST', json: { request, currentSql: turns.length ? sql : undefined, history } });
+      setTurns((t) => [...t, { role: 'assistant', text: out.explanation, sql: out.sql, title: out.title, assumptions: out.assumptions, tested: out.tested, error: out.error }]);
+      setSql(out.sql); setTitle(out.title);
+      if (out.tested) {
+        setBusy(true); setError(null);
+        try { setResult(await api<Result & { ms?: number }>('/api/sql', { method: 'POST', json: { sql: out.sql, title: out.title } })); } catch (e) { setError((e as Error).message); setResult(null); } finally { setBusy(false); }
+      }
+    } catch (e) { setTurns((t) => [...t, { role: 'assistant', text: '', error: (e as Error).message }]); }
+    finally { setThinking(false); }
+  };
 
   useEffect(() => { api<Table[]>('/api/sql/schema').then(setTables).catch(() => setTables([])); }, []);
   useEffect(() => { localStorage.setItem(DRAFT, sql); }, [sql]);
@@ -61,7 +84,7 @@ export default function SqlConsole() {
 
   return (
     <div>
-      <PageHeader title="SQL console" subtitle="Write your own read-only queries over the curated warehouse models to build custom tables. Only SELECT / WITH, one statement, fct_* / dim_* / stg_* tables." />
+      <PageHeader title="SQL console" subtitle="Describe a table to the SQL helper or write your own read-only queries over the curated warehouse models to build custom tables. Only SELECT / WITH, one statement, fct_* / dim_* / stg_* tables." />
       <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
         <div className="space-y-5">
           <Card className="p-3">
@@ -103,6 +126,31 @@ export default function SqlConsole() {
         </div>
 
         <div className="min-w-0 space-y-4">
+          <Card className="p-3">
+            <div className="mb-2 flex items-center gap-2"><Sparkles size={14} className="text-accent" /><span className="text-sm font-semibold">SQL helper</span><span className="text-xs text-ink-3">Describe the table you need — the AI writes, tests and runs the query. Follow up to refine it.</span>
+              {!!turns.length && <button onClick={() => setTurns([])} className="ml-auto text-xs text-ink-3 hover:text-ink">New request</button>}</div>
+            {!!turns.length && (
+              <div className="mb-2 max-h-72 space-y-2 overflow-y-auto">
+                {turns.map((t, i) => t.role === 'user'
+                  ? <div key={i} className="ml-auto w-fit max-w-[85%] rounded-xl rounded-br-sm bg-ink px-3 py-1.5 text-[13px] text-bg">{t.text}</div>
+                  : <div key={i} className="max-w-[95%] rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px]">
+                      {t.title && <div className="mb-0.5 flex items-center gap-1.5 font-medium">{t.tested ? <CheckCircle2 size={13} className="text-good" /> : <AlertTriangle size={13} className="text-warn" />}{t.title}<span className="text-[11px] font-normal text-ink-3">{t.tested ? 'tested · loaded into the editor' : 'loaded into the editor — did not run cleanly'}</span></div>}
+                      {t.text && <div className="text-ink-2">{t.text}</div>}
+                      {!!t.assumptions?.length && <ul className="mt-1 list-disc pl-4 text-xs text-ink-3">{t.assumptions.map((a, j) => <li key={j}>{a}</li>)}</ul>}
+                      {t.error && <div className="mt-1 text-xs text-bad">{t.error}</div>}
+                      {t.sql && i !== turns.length - 1 && <button onClick={() => { setSql(t.sql!); if (t.title) setTitle(t.title); }} className="mt-1 text-xs text-accent hover:underline">Load this version</button>}
+                    </div>)}
+                {thinking && <div className="flex items-center gap-2 text-xs text-ink-3"><Loader2 size={13} className="animate-spin" />Exploring tables, writing and testing the query…</div>}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <textarea value={ask} onChange={(e) => setAsk(e.target.value)} rows={2} placeholder={turns.length ? 'Refine it — e.g. "split by month too", "only Bengaluru studios", "add a totals row"' : 'e.g. New clients and conversion % by studio for Dec-2025 to May-2026 vs Jun-2026 to Nov-2026, with totals'}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); generate(); } }}
+                className="min-h-[44px] flex-1 resize-y rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent" />
+              <Button variant="primary" onClick={() => generate()} disabled={thinking || !ask.trim()} className="self-end">{thinking ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}{turns.length ? 'Refine' : 'Generate'}</Button>
+            </div>
+            {!turns.length && <div className="mt-2 flex flex-wrap gap-1.5">{IDEAS.map((x) => <button key={x} onClick={() => generate(x)} disabled={thinking} className="chip !h-7 text-left text-xs hover:border-accent hover:text-accent">{x}</button>)}</div>}
+          </Card>
           <Card className="p-3">
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Table title (optional)" className="mb-2 h-8 w-full rounded-lg border border-line bg-surface px-3 text-sm outline-none focus:border-accent" />
             <textarea
