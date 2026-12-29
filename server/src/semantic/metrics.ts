@@ -653,3 +653,19 @@ export const METRICS: Metric[] = [
 
 export const metricById = new Map(METRICS.map((x) => [x.id, x]));
 export const modelById = new Map(MODELS.map((x) => [x.id, x]));
+
+/**
+ * Measures that keep moving after the period has ended, because the client can still act. Until they settle, a move in
+ * the stated direction is partly (or only) time, so it is shown but never judged as good or bad.
+ *  • Conversion has no day limit: recent periods start low and rise. After about six months little changes.
+ *  • Lapses and renewals settle when the 60-day renewal window has closed.
+ */
+const SETTLES: { days: number; low: string[]; high?: string[] }[] = [
+  { days: 180, low: ['conversion_rate', 'converted_clients', 'converted_retained_clients', 'retained_clients', 'retention_rate', 'new_client_avg_ltv', 'avg_days_to_convert', 'median_days_to_convert', 'format_conversion_rate', 'format_retention_rate', 'teacher_conversion_rate', 'teacher_retention_rate', 'lead_conversions', 'lead_conversion_rate', 'trial_to_member_rate', 'lead_ltv', 'lead_ltv_per_conversion'] },
+  { days: 60, low: ['lapsed_memberships', 'lapsed_members', 'lapsed_value', 'memberships_renewed_flag', 'credited_renewals', 'credited_renewal_value'], high: ['grace_memberships', 'grace_members', 'grace_value'] },
+];
+export function unsettled(metric: string, periodEnd: string, today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)): 'low' | 'high' | undefined {
+  const age = (Date.parse(today) - Date.parse(periodEnd)) / 864e5;
+  for (const s of SETTLES) if (age <= s.days) { if (s.low.includes(metric)) return 'low'; if (s.high?.includes(metric)) return 'high'; }
+  return undefined;
+}

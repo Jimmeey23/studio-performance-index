@@ -10,7 +10,7 @@ import { MODELS, fallbackOrder, type Tier } from '../ai/router.js';
 import { thinkParams, noteThinkingError, markMissing, isNotFound } from '../ai/models.js';
 import { verifyNarrative } from '../ai/verify.js';
 import { log } from '../util/log.js';
-import { fmtVal, fmtChg, type Report, type Kpi } from './build.js';
+import { fmtVal, onlyTime, fmtChg, type Report, type Kpi } from './build.js';
 
 export interface SectionCommentary { headline: string; narrative: string; findings: string[]; actions: string[] }
 export interface ReportInsights {
@@ -117,7 +117,7 @@ function jsonFromText(msg: Anthropic.Message): Partial<ReportInsights> | null {
 
 function kpiLine(k: Kpi, r: Report) {
   const P = r.period;
-  return `${k.label}: ${fmtVal(k.value, k.format)} | ${P.prevLabel} ${fmtVal(k.prev, k.format)} (${fmtChg(k)}) | ${P.ytdLabel} ${fmtVal(k.ytd, k.format)} (${fmtChg(k, 'chgYtd')}) | ${P.lyLabel} ${fmtVal(k.ly, k.format)} (${fmtChg(k, 'chgLy')})${k.higherIsBetter === false ? ' [lower is better]' : ''}`;
+  return `${k.label}: ${fmtVal(k.value, k.format)} | ${P.prevLabel} ${fmtVal(k.prev, k.format)} (${fmtChg(k)}) | ${P.ytdLabel} ${fmtVal(k.ytd, k.format)} (${fmtChg(k, 'chgYtd')}) | ${P.lyLabel} ${fmtVal(k.ly, k.format)} (${fmtChg(k, 'chgLy')})${k.higherIsBetter === false ? ' [lower is better]' : ''}${onlyTime(k, k.chg) || onlyTime(k, k.chgLy) || onlyTime(k, k.chgYtd) ? ' [still settling — the gap to older periods may be only time; do not call it a decline]' : ''}`;
 }
 function tableLines(t: { title: string; result: { columns: { key: string; label: string; kind: string; format?: string }[]; rows: Record<string, unknown>[] } }) {
   const cols = t.result.columns.filter((c) => c.kind === 'dimension' || c.kind === 'metric' || c.kind === 'change');
@@ -231,7 +231,7 @@ export async function generateInsights(r: Report, tier: Tier = 'balanced'): Prom
       const out = normalise(input, r);
       const text = [out.headline, out.executive_summary, ...out.at_a_glance, ...out.wins, ...out.watch_outs, ...out.themes.map((t) => t.detail),
         ...Object.values(out.sections).flatMap((x) => [x.headline, x.narrative, ...x.findings]), out.road_ahead.summary].join('\n');
-      return { ...out, model: model.label, source: 'ai', verification: verifyNarrative(text, r.results) };
+      return { ...out, model: model.label, source: 'ai', verification: verifyNarrative(text, [...r.results, r.scorecard, r.sections.map((s) => [s.kpis, s.visuals, s.insights]), r.autoInsights]) };
     } catch (e) {
       lastErr = (e as Error).message;
       log.warn({ model: model.id, err: lastErr.slice(0, 200) }, 'report insights failed');
@@ -364,7 +364,7 @@ function rulesBase(r: Report): ReportInsights {
     sections[s.id] = {
       headline: top ? `${top.label} at ${fmtVal(top.value, top.format)}, ${fmtChg(top)} vs ${P.prevLabel}.` : s.summary,
       narrative: `${s.summary} ${s.kpis.slice(0, 3).map((x) => `${x.label} was ${fmtVal(x.value, x.format)} (${fmtChg(x)} vs ${P.prevLabel}; ${fmtChg(x, 'chgYtd')} vs the ${P.ytdLabel}; ${fmtChg(x, 'chgLy')} vs ${P.lyLabel})`).join('. ')}.`,
-      findings: s.insights, actions: s.actions?.length ? s.actions : s.kpis.filter((x) => x.chg !== null && x.higherIsBetter !== undefined && (x.chg > 0) !== x.higherIsBetter).map((x) => PLAY[x.id]).filter(Boolean).slice(0, 3) as string[],
+      findings: s.insights, actions: s.actions?.length ? s.actions : s.kpis.filter((x) => x.chg !== null && x.higherIsBetter !== undefined && !onlyTime(x, x.chg) && (x.chg > 0) !== x.higherIsBetter).map((x) => PLAY[x.id]).filter(Boolean).slice(0, 3) as string[],
     };
   }
   for (const id of SECTION_IDS) sections[id] ??= { headline: '', narrative: '', findings: [], actions: [] };

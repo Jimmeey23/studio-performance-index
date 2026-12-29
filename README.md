@@ -107,6 +107,13 @@ All of this is editable in `server/config/business-rules.json` or Settings › B
 
 Follow-up questions keep the conversation's earlier tool calls, so filters, periods and entities carry over.
 
+## Verdicts and number checking
+
+- **One verdict per area** (`judge` in `server/src/report/takeaways.ts`): key measures against the previous period and last year, counting moves of 3% (or 1 percentage point) and more. The section page, the executive brief and the AI commentary all use it; the AI cannot change it.
+- **Figures that are still settling** (`unsettled` in `server/src/semantic/metrics.ts`) are shown but not judged when the gap may be only time: conversion for six months after the period, lapses and renewals for 60 days. An area with nothing to judge yet says "Too early to judge".
+- **Discounts** are judged only on buyers who have had 90 days to come back, and only with 20 or more of them.
+- **Number checker** (`server/src/ai/verify.ts`): a figure in AI text must be a computed value rounded as written. Percentages are compared only with percentages, and signs must agree. Counts of 31 and below are not checked, and a wrong figure can still pass if it happens to equal another computed value.
+
 ## Forecasting
 
 Monthly series are fitted with up to four candidate models: 3-month average, seasonal naive × YoY growth, damped Holt trend, and Holt-Winters when there are 24+ months. They are compared with a rolling-origin backtest, and the model with the lowest MAE is used. 80% and 95% bands come from the empirical backtest error. The output also includes the month-to-date run-rate, YoY and seasonal-index drivers, and (if a target is given) the probability of reaching it. Forecasts are always labelled as estimates.

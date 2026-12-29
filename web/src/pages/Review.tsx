@@ -57,7 +57,7 @@ type Section = {
   notes: Record<string, string>; ruleFindings: string[];
   verdict?: Verdict; takeaways?: { kind: string; text: string }[]; ruleActions?: Rec[];
 };
-type Verdict = { tone: 'up' | 'down' | 'mixed' | 'flat'; label: string; why: string };
+type Verdict = { tone: 'up' | 'down' | 'mixed' | 'flat'; label: string; why: string; pending?: boolean };
 type Verification = { checked: number; unmatched: string[] };
 type Integrity = { label: string; a: { label: string; value: number | null }; b: { label: string; value: number | null }; format: string; gap: number | null; ok: boolean; note: string };
 type Review = { id: string; generatedAt: string; request: { start: string; end: string; locations: string[] }; period: ReportPeriod; scope: string; cover: { photo: number; headlineKpis: Kpi[] };
@@ -520,7 +520,7 @@ function TrainerFormat({ t, note, loading, part }: { t: Table; note?: string; lo
 }
 /** Sales chapter: discount economics with a profitability verdict. */
 function Discounts({ d }: { d: NonNullable<Section['discounts']> }) {
-  const tone = /^Profitable/.test(d.verdict) ? 'g' : /^Marginal/.test(d.verdict) ? 'n' : 'b';
+  const tone = /^Profitable/.test(d.verdict) ? 'g' : /^(Marginal|Too early|No discounted)/.test(d.verdict) ? 'n' : 'b';
   return (
     <div className="epr-card epr-rv epr-disc">
       <div className="epr-card-h"><span className="epr-card-t">Discount economics</span><span className={clsx('epr-disc-v', tone)}>{d.verdict}</span></div>
@@ -1344,7 +1344,7 @@ function Glance({ rv, ai, gl, P, base, live, busy, canAi, onRewrite, jump }: { r
         const k = s.kpis[0]; const t = k ? tone(k, B.chg(k)) : 0;
         return (
           <div key={s.id} className={clsx('epr-hl epr-rv', t > 0 ? 'good' : t < 0 ? 'bad' : 'flat')} style={{ transitionDelay: `${i * 60}ms` }} {...clickable(() => jump(s.id))}>
-            <div className="epr-hl-head"><span className="n">{String(i + 2).padStart(2, '0')}</span><div className="t">{chTitle(s)} <VerdictChip v={ai?.sections[s.id]?.verdict ?? s.verdict} /></div><span className="st" title={k ? `Based on ${k.label} vs ${B.label}` : undefined}>{k ? `${k.label} ${t > 0 ? 'improving' : t < 0 ? 'slipping' : 'steady'}` : 'Steady'}</span></div>
+            <div className="epr-hl-head"><span className="n">{String(i + 2).padStart(2, '0')}</span><div className="t">{chTitle(s)} <VerdictChip v={s.verdict ?? ai?.sections[s.id]?.verdict} /></div><span className="st" title={k ? `Based on ${k.label} vs ${B.label}` : undefined}>{k ? `${k.label} ${t > 0 ? 'improving' : t < 0 ? 'slipping' : 'steady'}` : 'Steady'}</span></div>
             {k && <div className="epr-hl-k"><b>{fmtK(k.value, k.format)}</b><span>{k.label}</span><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{fmtDelta(B.chg(k), k.format)} vs {B.label}</em></div>}
             {hi >= 0 ? <Ed as="p" part="glance" path={['highlights', hi, 'text']} value={h} /> : <p>{h ?? '…'}</p>}
             <span className="go">Read chapter <ArrowRight size={12} /></span>
@@ -1476,7 +1476,7 @@ function ReviewSectionView({ req, n, total, s, ai, live, busy, base, P, canAi, o
         headline={ai ? (live && !ed?.on ? <p><Words text={ai.headline} live /></p> : <Ed as="p" part={s.id} path={['headline']} value={ai.headline} />) : undefined} />
 
       <Sub n={`${n}.1`} title="Analysis" />
-      <div className="epr-verdict-row epr-rv"><VerdictChip v={ai?.verdict ?? s.verdict} />{(ai?.verdict ?? s.verdict) && <span>{(ai?.verdict ?? s.verdict)!.why}</span>}</div>
+      <div className="epr-verdict-row epr-rv"><VerdictChip v={s.verdict ?? ai?.verdict} />{(s.verdict ?? ai?.verdict) && <span>{(s.verdict ?? ai?.verdict)!.why}</span>}</div>
       <Takeaways items={ai?.takeaways?.length ? ai.takeaways : s.takeaways?.map((t) => t.text)} verify={ai?.verification} />
       <Analysis part={s.id} ai={ai} live={live} label="Chapter summary" fallback={s.ruleFindings.slice(0, 3)} />
       <Sub n={`${n}.2`} full title="The numbers" note="Click any number for the records behind it" />
@@ -1556,15 +1556,15 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
   const drops = dir.filter((k) => tone(k, k.chg) < 0).sort((a, b) => Math.abs(b.chg!) - Math.abs(a.chg!)).slice(0, 4);
   // sustained trends: three consecutive periods moving the wrong / right way
   const trend = (k: Kpi) => { const v = (k.series ?? []).filter((x): x is number => x !== null).slice(-3); if (v.length < 3) return 0; const up = v[2] > v[1] && v[1] > v[0], dn = v[2] < v[1] && v[1] < v[0]; return up ? (k.higherIsBetter ? 1 : -1) : dn ? (k.higherIsBetter ? -1 : 1) : 0; };
-  const slipping = dir.filter((k) => trend(k) < 0).slice(0, 5);
+  const slipping = dir.filter((k) => !k.unsettled && trend(k) < 0).slice(0, 5);
   const rows = rv.sections.map((s) => {
     const ks = s.kpis.filter((k) => k.chg !== null && k.higherIsBetter !== undefined);
     const good = ks.filter((k) => tone(k, k.chg) > 0).length; const r = ks.length ? good / ks.length : 0.5;
     const v = rv.brief?.conclusions.find((c) => c.section === s.id);
     const a = ai?.sections[s.id];
     // the computed takeaways verdict leads; the older rule conclusion and the share of improving metrics are fallbacks
-    const vd = a?.verdict ?? s.verdict;
-    const status = vd ? TONE_STATUS[vd.tone] : v?.status ?? (r >= 0.6 ? 'on' : r >= 0.4 ? 'watch' : 'off');
+    const vd = s.verdict ?? a?.verdict;
+    const status = vd ? (vd.pending ? 'watch' : TONE_STATUS[vd.tone]) : v?.status ?? (r >= 0.6 ? 'on' : r >= 0.4 ? 'watch' : 'off');
     const tk = (a?.takeaways?.length ? a.takeaways : (s.takeaways ?? []).filter((t) => t.kind !== 'caveat').map((t) => t.text));
     const evidence = (s.takeaways ?? []).filter((t) => t.kind === 'driver' || t.kind === 'trend' || t.kind === 'risk').map((t) => t.text);
     const caveat = (s.takeaways ?? []).find((t) => t.kind === 'caveat')?.text;
@@ -1693,7 +1693,7 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
           {(rv.integrity?.length ?? 0) > 0 && <li className={rv.integrity!.some((c) => !c.ok) ? 'warn' : ''}>{rv.integrity!.some((c) => !c.ok) ? `Sources disagree on ${rv.integrity!.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', ')} — see the risks above.` : `Cross-source checks (${rv.integrity!.map((c) => c.label.toLowerCase()).join(', ')}) reconcile.`}</li>}
           {checked > 0 && <li className={unmatched.length ? 'warn' : ''}>{unmatched.length ? `${unmatched.length} of ${checked} figures in the commentary could not be traced to the computed data (${unmatched.slice(0, 5).join(', ')}); treat them with caution.` : `All ${checked} figures in the commentary trace to the computed data.`}</li>}
         </ul>
-        <p className="xb-note">Figures are computed from synced studio data for {P.label}; deltas compare with {P.prevLabel}, {P.lyLabel} and the {P.ytdLabel} monthly average. Area verdicts are computed from each area's metrics across all three baselines (structural vs seasonal, volume vs rate); a sustained run means three consecutive periods moving the same way. Switch to Full report for the analysis, charts and record-level detail behind every number.</p>
+        <p className="xb-note">Figures are computed from synced studio data for {P.label}; deltas compare with {P.prevLabel}, {P.lyLabel} and the {P.ytdLabel} monthly average. Area verdicts are computed from each area's metrics against the previous period and last year; figures that are still settling are shown but not judged; a sustained run means three consecutive periods moving the same way. Switch to Full report for the analysis, charts and record-level detail behind every number.</p>
         <Foot right={`Prepared ${new Date(rv.generatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}`} />
       </section>
     </div>

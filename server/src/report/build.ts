@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { runMetricsQuery, type QueryResult } from '../semantic/engine.js';
 import { backendFilters } from './backendAccounts.js';
-import { metricById, modelById, DIMENSIONS } from '../semantic/metrics.js';
+import { metricById, unsettled, modelById, DIMENSIONS } from '../semantic/metrics.js';
 import { executeTool } from '../ai/tools.js';
 import { planTopic, PlanSchema } from './topicPlanner.js';
 import { leadRules } from '../warehouse/rules.js';
@@ -64,7 +64,11 @@ export interface Kpi {
   ytd: number | null; chgYtd: number | null;     // current-year monthly average (Jan → month before the period), scaled to the period length
   ly: number | null; chgLy: number | null;       // same period last year
   series: (number | null)[];                     // last 14 months, oldest → newest
+  /** still settling: a figure that is lower ('low') or higher ('high') than older periods may only be time */
+  unsettled?: 'low' | 'high';
 }
+/** A change that may be nothing but time passing (e.g. fewer conversions because recent clients have had fewer weeks to buy). */
+export const onlyTime = (k: Kpi, c: number | null) => c !== null && (k.unsettled === 'low' ? c < 0 : k.unsettled === 'high' ? c > 0 : false);
 export interface ReportChart { id: string; title: string; chart: 'bar' | 'line' | 'area' | 'stacked_bar' | 'pie' | 'horizontal_bar'; seriesBy?: string; y?: string[]; result: QueryResult; wide?: boolean }
 export interface ReportTable { id: string; title: string; result: AnyResult; note?: string; style?: 'heat' | 'grouped' }
 export interface ReportSection {
@@ -160,7 +164,7 @@ async function kpis(ctx: Ctx, metrics: string[], extra: Filter[] = []): Promise<
       out.set(m, {
         id: m, label: mt.label, format: mt.format, description: mt.description, higherIsBetter: mt.higherIsBetter, additive: !!mt.additive,
         value, prev: n(a[`${m}__prev`]), chg: n(a[`${m}__chg`]), ly: n(b[`${m}__prev`]), chgLy: n(b[`${m}__chg`]), ytd: yv, chgYtd,
-        series: ctx.series.months.map((mo) => n(byMonth.get(mo)?.[m])),
+        series: ctx.series.months.map((mo) => n(byMonth.get(mo)?.[m])), unsettled: unsettled(m, req.end),
       });
     }
   }
@@ -216,11 +220,11 @@ export function fmtChg(k: Kpi, which: 'chg' | 'chgLy' | 'chgYtd' = 'chg'): strin
   if (c === null) return 'n/a';
   return k.format === 'percent' ? `${c > 0 ? '+' : ''}${(c * 100).toFixed(1)} pp` : `${c > 0 ? '+' : ''}${(c * 100).toFixed(1)}%`;
 }
-const dir = (k: Kpi, c: number | null) => (c === null || k.higherIsBetter === undefined || c === 0 ? 0 : (c > 0) === k.higherIsBetter ? 1 : -1);
-const score = (k: Kpi) => (k.chg === null || k.higherIsBetter === undefined ? 0 : (k.higherIsBetter ? 1 : -1) * (k.format === 'percent' ? k.chg * 4 : k.chg));
+const dir = (k: Kpi, c: number | null) => (c === null || onlyTime(k, c) || k.higherIsBetter === undefined || c === 0 ? 0 : (c > 0) === k.higherIsBetter ? 1 : -1);
+const score = (k: Kpi) => (k.chg === null || onlyTime(k, k.chg) || k.higherIsBetter === undefined ? 0 : (k.higherIsBetter ? 1 : -1) * (k.format === 'percent' ? k.chg * 4 : k.chg));
 function sectionInsights(s: { kpis: Kpi[]; tables: ReportTable[] }, P: Report['period']): string[] {
   const out: string[] = [];
-  const movers = s.kpis.filter((k) => k.chg !== null && k.value !== null && k.higherIsBetter !== undefined).sort((a, b) => Math.abs(score(b)) - Math.abs(score(a))).slice(0, 3);
+  const movers = s.kpis.filter((k) => k.chg !== null && k.value !== null && k.higherIsBetter !== undefined && !onlyTime(k, k.chg)).sort((a, b) => Math.abs(score(b)) - Math.abs(score(a))).slice(0, 3);
   for (const k of movers) {
     const parts = [`${fmtChg(k)} vs ${P.prevLabel}`]; if (k.chgYtd !== null) parts.push(`${fmtChg(k, 'chgYtd')} vs ${P.ytdLabel}`); if (k.chgLy !== null) parts.push(`${fmtChg(k, 'chgLy')} vs ${P.lyLabel}`);
     out.push(`${k.label} ${score(k) > 0 ? 'improved' : 'weakened'} to ${fmtVal(k.value, k.format)} (${parts.join('; ')}).`);
@@ -618,7 +622,7 @@ export async function buildReport(raw: unknown): Promise<Report> {
   // derived baseline values (current-year averages, funnel steps, pipeline) so narrative verification can trace them
   const allK = [...head, ...scorecard, ...sections.flatMap((x) => [...x.kpis, ...(x.visuals?.formats ?? []).flatMap((f) => f.kpis)])];
   results.push({ id: 'r_baselines', kind: 'baselines', title: 'Derived baselines', columns: [], sql: [], sources: [], notes: [], checks: [], verified: true, definitions: [], rowCount: allK.length,
-    rows: [...allK.map((k) => ({ ytd: k.ytd, chgYtd: k.chgYtd, chg: k.chg, chgLy: k.chgLy })), ...sections.flatMap((x) => [...(x.visuals?.funnel ?? []), ...(x.visuals?.pipeline ?? [])].map((f) => ({ v: f.value })))] } as unknown as AnyResult);
+    rows: [...allK.map((k) => ({ format: k.format, value: k.value, ytd: k.ytd, chgYtd: k.chgYtd, chg: k.chg, chgLy: k.chgLy })), ...sections.flatMap((x) => [...(x.visuals?.funnel ?? []), ...(x.visuals?.pipeline ?? [])].map((f) => ({ v: f.value })))] } as unknown as AnyResult);
   const ranked = scorecard.filter((k) => k.chg !== null && k.higherIsBetter !== undefined).sort((a, b) => score(b) - score(a));
   const line = (k: Kpi) => `${k.label}: ${fmtVal(k.value, k.format)} (${fmtChg(k)} vs ${period.prevLabel}${k.chgYtd !== null ? `, ${fmtChg(k, 'chgYtd')} vs ${period.ytdLabel}` : ''}${k.chgLy !== null ? `, ${fmtChg(k, 'chgLy')} vs ${period.lyLabel}` : ''})`;
   const concernsK = ranked.filter((k) => score(k) < 0).reverse().slice(0, 5);

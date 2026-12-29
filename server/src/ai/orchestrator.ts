@@ -312,7 +312,7 @@ export async function answer(opts: {
 
   const prior = await db.all<{ payload: string }>(`select payload from results where conversation_id = ?`, [conversationId]);
   const all = [...results.values(), ...prior.map((p) => parseJson<AnyResult>(p.payload)), ...blocks.flatMap((b) => b.drilldowns ?? [])];
-  const verification = verifyNarrative(finalText, all);
+  const verification = verifyNarrative(finalText, all, question);
   emit({ type: 'verification', verification });
 
   const compactTurn = turn.slice(1).map((m) => {

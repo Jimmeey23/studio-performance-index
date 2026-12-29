@@ -1,15 +1,16 @@
 /**
  * Rule-based conclusions — turns computed KPIs into takeaways a reader can act on:
  * a verdict per section, what drove the change (volume vs rate), whether a move is
- * structural or seasonal (all three baselines read together), concentration and
+ * broad or limited to one comparison (all three baselines read together), concentration and
  * small-sample caveats, and the action that follows. Every figure quoted here is
  * taken directly from the computed KPIs, so these sentences are always verifiable.
  * The AI layer receives them as a pre-read and must stay consistent with them.
  */
-import { fmtVal, fmtChg, type Kpi, type Report, type ReportTable } from './build.js';
+import { fmtVal, fmtChg, onlyTime, type Kpi, type Report, type ReportTable } from './build.js';
 
 export type Tone = 'up' | 'down' | 'mixed' | 'flat';
-export interface Verdict { tone: Tone; label: string; why: string }
+/** pending: nothing in this area can be judged yet (still settling, or nothing to compare with) */
+export interface Verdict { tone: Tone; label: string; why: string; pending?: boolean }
 export interface Takeaway { kind: 'driver' | 'trend' | 'risk' | 'opportunity' | 'caveat'; text: string }
 export interface RuleRec { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low' }
 export interface IntegrityCheck { label: string; a: { label: string; value: number | null }; b: { label: string; value: number | null }; format: string; gap: number | null; ok: boolean; note: string }
@@ -17,8 +18,8 @@ export interface IntegrityCheck { label: string; a: { label: string; value: numb
 /** Below these, a move is noise rather than news. */
 const MATERIAL = { pct: 0.03, pp: 0.01 };
 const isMaterial = (k: Kpi, c: number | null) => c !== null && Math.abs(c) >= (k.format === 'percent' ? MATERIAL.pp : MATERIAL.pct);
-/** +1 good, −1 bad, 0 immaterial / unknown polarity */
-const sig = (k: Kpi, c: number | null) => (!isMaterial(k, c) || k.higherIsBetter === undefined ? 0 : (c! > 0) === k.higherIsBetter ? 1 : -1);
+/** +1 good, −1 bad, 0 immaterial / unknown polarity / possibly only time */
+const sig = (k: Kpi, c: number | null) => (!isMaterial(k, c) || onlyTime(k, c) || k.higherIsBetter === undefined ? 0 : (c! > 0) === k.higherIsBetter ? 1 : -1);
 const lc = (s: string) => (/^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);   // keep acronyms (ATV, LTV)
 const pct = (x: number) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
 
@@ -59,15 +60,15 @@ export const PLAYBOOK: Record<string, string> = {
   new_clients: 'Increase trial supply: referral incentives, partner sign-up links and intro offers in weak studios.',
 };
 
-/** Reads the three baselines together: is the move structural, seasonal or a recovery? */
+/** Reads the three baselines together. One year-on-year comparison cannot prove a cause, so the wording stays at what it shows. */
 function trendRead(k: Kpi, P: Report['period']): Takeaway | null {
   const p = sig(k, k.chg), y = sig(k, k.chgYtd), l = sig(k, k.chgLy);
   const v = fmtVal(k.value, k.format);
   if (p === 0 && y === 0 && l === 0) return null;
   if (p !== 0 && p === y && y === l)
-    return { kind: 'trend', text: `${k.label} (${v}) is ${p > 0 ? 'better' : 'worse'} than the previous period, the year-to-date average and last year alike (${fmtChg(k)}, ${fmtChg(k, 'chgYtd')}, ${fmtChg(k, 'chgLy')}) — a ${p > 0 ? 'genuine, sustained improvement' : 'structural decline, not a one-month blip'}.` };
+    return { kind: 'trend', text: `${k.label} (${v}) is ${p > 0 ? 'better' : 'worse'} than the previous period, the year-to-date average and last year alike (${fmtChg(k)}, ${fmtChg(k, 'chgYtd')}, ${fmtChg(k, 'chgLy')}) — ${p > 0 ? 'a broad improvement' : 'which the time of year alone does not explain'}.` };
   if (p < 0 && l > 0)
-    return { kind: 'trend', text: `${k.label} slipped vs ${P.prevLabel} (${fmtChg(k)}) but is still ahead of ${P.lyLabel} (${fmtChg(k, 'chgLy')}) — this reads as seasonality or timing rather than a deterioration.` };
+    return { kind: 'trend', text: `${k.label} slipped vs ${P.prevLabel} (${fmtChg(k)}) but is still ahead of ${P.lyLabel} (${fmtChg(k, 'chgLy')}) — this may be the time of year or timing; watch next month before acting.` };
   if (p > 0 && l < 0)
     return { kind: 'trend', text: `${k.label} recovered vs ${P.prevLabel} (${fmtChg(k)}) but remains behind ${P.lyLabel} (${fmtChg(k, 'chgLy')}) — the month helped, the year-on-year gap is not yet closed.` };
   if (p !== 0 && y === -p)
@@ -100,23 +101,35 @@ function concentration(t: ReportTable | undefined, what: string): Takeaway | nul
   return { kind: 'risk', text: `Concentration risk: ${String(r.rows[0][dm.key])} alone accounts for ${(share * 100).toFixed(0)}% of ${lc(m.label)} among the listed ${what} — performance depends heavily on one ${what.replace(/s$/, '')}.` };
 }
 
-export function sectionTakeaways(id: string, kpis: Kpi[], all: Map<string, Kpi>, tables: ReportTable[], P: Report['period']): { verdict: Verdict; takeaways: Takeaway[]; actions: RuleRec[] } {
+/**
+ * The one verdict on an area. The section page, the executive brief and the AI pre-read all use it, so they cannot disagree.
+ */
+export function judge(id: string, kpis: Kpi[], all: Map<string, Kpi>, P: Report['period']): { verdict: Verdict; good: Kpi[]; bad: Kpi[]; prim: Kpi[]; pool: Kpi[] } {
   const K = (x: string) => kpis.find((k) => k.id === x) ?? all.get(x);
-  const prim = (PRIMARY[id] ?? []).map(K).filter((k): k is Kpi => !!k && k.value !== null);
-  const pool = prim.length ? prim : kpis.filter((k) => k.higherIsBetter !== undefined && k.value !== null);
+  const key = (PRIMARY[id] ?? []).map(K).filter((k): k is Kpi => !!k);
+  const prim = key.filter((k) => k.value !== null);
+  // an area whose key measures exist but are still empty has no verdict; lesser measures must not stand in for them
+  const pool = key.length ? prim : kpis.filter((k) => k.higherIsBetter !== undefined && k.value !== null);
   // verdict: primary KPIs weighted by position; each judged on prev and last year together
   let score = 0, wsum = 0; const good: Kpi[] = [], bad: Kpi[] = [];
   pool.forEach((k, i) => { const w = 1 / (i + 1); const s = (sig(k, k.chg) + sig(k, k.chgLy)) / 2; score += w * s; wsum += w; if (s > 0) good.push(k); if (s < 0) bad.push(k); });
+  const usable = pool.some((k) => [k.chg, k.chgLy].some((c) => c !== null && !onlyTime(k, c)));
   const avg = wsum ? score / wsum : 0;
   // mixed only when the signals genuinely conflict; a clear weighted lean wins otherwise
   const tone: Tone = !good.length && !bad.length ? 'flat' : !bad.length ? 'up' : !good.length ? 'down' : avg > 0.4 ? 'up' : avg < -0.4 ? 'down' : 'mixed';
   const names = (ks: Kpi[]) => ks.slice(0, 3).map((k) => lc(k.label)).join(', ');
-  const verdict: Verdict = {
+  const verdict: Verdict = !usable ? { tone: 'flat', pending: true, label: 'Too early to judge', why: key.some((k) => k.unsettled) ? `The key measures for ${P.label} are still settling: clients can still buy or renew.` : `No comparable data vs ${P.prevLabel} or ${P.lyLabel}.` } : {
     tone,
     label: tone === 'up' ? 'Improving' : tone === 'down' ? 'Under pressure' : tone === 'mixed' ? 'Mixed' : 'Holding steady',
     why: tone === 'flat' ? `No material change (≥3% or ≥1pp) vs ${P.prevLabel} or ${P.lyLabel} on the key measures.`
       : [good.length ? `stronger on ${names(good)}` : '', bad.length ? `weaker on ${names(bad)}` : ''].filter(Boolean).join('; ').replace(/^./, (c) => c.toUpperCase()) + ` (vs ${P.prevLabel} and ${P.lyLabel}).`,
   };
+  return { verdict, good, bad, prim, pool };
+}
+
+export function sectionTakeaways(id: string, kpis: Kpi[], all: Map<string, Kpi>, tables: ReportTable[], P: Report['period']): { verdict: Verdict; takeaways: Takeaway[]; actions: RuleRec[] } {
+  const K = (x: string) => kpis.find((k) => k.id === x) ?? all.get(x);
+  const { verdict, prim, pool } = judge(id, kpis, all, P);
 
   const out: Takeaway[] = [];
   // drivers
@@ -124,12 +137,14 @@ export function sectionTakeaways(id: string, kpis: Kpi[], all: Map<string, Kpi>,
   if (id === 'attendance') { const d = decompose(K('visits'), K('visiting_clients'), K('visits_per_client'), 'the number of visiting clients', 'visit frequency', P, ['The lever is the size of the active base (acquisition and reactivation).', 'The lever is habit: how often existing clients come.']); if (d) out.push(d); }
   if (id === 'classes' || id === 'trainers') { const d = decompose(K('class_checkins'), K('classes'), K('class_average_all'), 'classes scheduled', 'attendance per class', P, ['Attendance followed supply — the schedule, not demand per class, moved the total.', 'Demand per class moved — the schedule was not the cause.']); if (d) out.push(d); }
   if (id === 'funnel') {
-    const d = decompose(K('converted_clients'), K('new_clients'), K('conversion_rate'), 'newcomer volume', 'conversion rate', P, ['The lever is top-of-funnel volume, not the sales follow-up.', 'The lever is newcomer follow-up and conversion, not lead volume.']); if (d) out.push(d);
+    const d = K('conversion_rate') && onlyTime(K('conversion_rate')!, K('conversion_rate')!.chg) ? null : decompose(K('converted_clients'), K('new_clients'), K('conversion_rate'), 'newcomer volume', 'conversion rate', P, ['The lever is top-of-funnel volume, not the sales follow-up.', 'The lever is newcomer follow-up and conversion, not lead volume.']); if (d) out.push(d);
     const nc = K('new_clients'), cr = K('conversion_rate');
-    if (nc?.value && cr?.value !== null && cr?.value !== undefined && cr.chg !== null && isMaterial(cr, cr.chg))
+    if (nc?.value && cr?.value !== null && cr?.value !== undefined && cr.chg !== null && isMaterial(cr, cr.chg) && !onlyTime(cr, cr.chg))
       out.push({ kind: cr.chg > 0 ? 'opportunity' : 'risk', text: `At ${fmtVal(nc.value, 'number')} new clients, every 1pp of new client conversion is ~${Math.max(1, Math.round(nc.value * 0.01))} paying members (estimate); conversion moved ${fmtChg(cr)} this period.` });
   }
-  // structural vs seasonal reading of the key measures
+  const early = pool.filter((k) => onlyTime(k, k.chg) || onlyTime(k, k.chgLy));
+  if (early.length) out.push({ kind: 'caveat', text: `Not judged yet: ${early.map((k) => `${lc(k.label)} (${fmtVal(k.value, k.format)} so far)`).join(', ')}. Clients can still act, so these figures keep moving and a gap to older periods may be only time.` });
+  // the key measures against all three baselines
   for (const k of pool.slice(0, 4)) { const t = trendRead(k, P); if (t) out.push(t); }
   // concentration
   const c = concentration(tables[0], id === 'sales' ? 'products' : id === 'trainers' ? 'trainers' : 'items'); if (c) out.push(c);

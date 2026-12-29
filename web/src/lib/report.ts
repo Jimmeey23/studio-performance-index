@@ -2,7 +2,9 @@ import type { Result, Format } from './types';
 import { fmt } from './format';
 
 export interface Kpi { id: string; label: string; format: Format; description: string; higherIsBetter?: boolean; additive: boolean;
-  value: number | null; prev: number | null; chg: number | null; ytd: number | null; chgYtd: number | null; ly: number | null; chgLy: number | null; series: (number | null)[] }
+  value: number | null; prev: number | null; chg: number | null; ytd: number | null; chgYtd: number | null; ly: number | null; chgLy: number | null; series: (number | null)[];
+  /** still settling: lower ('low') or higher ('high') than older periods may only be time, so it is never coloured good or bad */
+  unsettled?: 'low' | 'high' }
 export interface ReportChart { id: string; title: string; chart: string; seriesBy?: string; y?: string[]; result: Result; wide?: boolean }
 export interface ReportTable { id: string; title: string; result: Result; note?: string; style?: 'heat' | 'grouped' }
 export interface Visuals {
@@ -53,8 +55,9 @@ export function fmtDelta(c: number | null | undefined, f: Format): string {
   return c > 0 ? `+${s}` : s;
 }
 /** +1 good, -1 bad, 0 neutral */
-export function tone(k: { higherIsBetter?: boolean }, c: number | null | undefined): 1 | -1 | 0 {
+export function tone(k: { higherIsBetter?: boolean; unsettled?: 'low' | 'high' }, c: number | null | undefined): 1 | -1 | 0 {
   if (c === null || c === undefined || !isFinite(c) || c === 0 || k.higherIsBetter === undefined) return 0;
+  if (k.unsettled === (c < 0 ? 'low' : 'high')) return 0;
   return (c > 0) === k.higherIsBetter ? 1 : -1;
 }
 export const fileBase = (r: ReportData) => `Physique 57 — ${r.scope.length > 40 ? `${r.request.locations.length} studios` : r.scope} — ${r.period.label}`.replace(/[\\/:*?"<>|]+/g, '-');
