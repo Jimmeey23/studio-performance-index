@@ -102,6 +102,20 @@ await safe(B, 'comparison shift', async () => {
   const may = m.rows.find((x) => String(x.period).startsWith('2026-05'));
   const may25 = Number((await runMetricsQuery({ metrics: ['revenue'], start: '2025-05-01', end: '2025-05-31' })).rows[0].revenue);
   check(B, 'monthly YoY aligns same calendar month', close(Number(may?.revenue__prev), may25, 1e-9));
+  const rev = async (start: string, end: string) => Number((await runMetricsQuery({ metrics: ['revenue'], start, end })).rows[0].revenue);
+  const mm = await runMetricsQuery({ metrics: ['revenue'], grain: 'month', start: '2026-09-01', end: '2026-11-30', compare: 'previous_period' });
+  const want = [await rev('2026-08-01', '2026-08-31'), await rev('2026-09-01', '2026-09-30'), await rev('2026-10-01', '2026-10-31')];
+  check(B, 'monthly trend compares with the month before', mm.rows.length === 3 && mm.rows.every((x, i) => close(Number(x.revenue__prev), want[i], 1e-9)), mm.rows.map((x) => `${String(x.period).slice(0, 7)} ${(Number(x.revenue__chg) * 100).toFixed(1)}%`).join(', '));
+  const feb = await runMetricsQuery({ metrics: ['revenue'], start: '2025-02-01', end: '2025-02-28', compare: 'previous_year' });
+  check(B, 'February compares with all of a leap February', feb.period.comparisonEnd === '2024-02-29' && close(Number(feb.rows[0].revenue__prev), await rev('2024-02-01', '2024-02-29'), 1e-9));
+});
+await safe(B, 'filters', async () => {
+  const n = async (filters: object[]) => Number((await runMetricsQuery({ metrics: ['leads'], filters })).rows[0].leads);
+  const all = await n([]), blank = await n([{ dimension: 'location', op: 'in', values: ['(blank)'] }]), rest = await n([{ dimension: 'location', op: 'not_in', values: ['(blank)'] }]);
+  const direct = Number((await db.one(`select count(*) filter (where nullif(trim(location), '') is null) n from fct_leads`))?.n);
+  check(B, 'leads with and without a location add up', blank === direct && blank + rest === all, `${blank} blank + ${rest} = ${all}`);
+  const t = await runMetricsQuery({ metrics: ['revenue'], start: '2026-10-01', end: '2026-10-31', filters: [{ dimension: 'teacher', values: ['nobody'] }] });
+  check(B, 'an inapplicable filter is flagged', !t.verified);
 });
 await safe(B, 'future and imported excluded', async () => {
   const fut = Number((await db.one(`select count(*) n from fct_visits where session_ts > now() + interval 1 day`))?.n);

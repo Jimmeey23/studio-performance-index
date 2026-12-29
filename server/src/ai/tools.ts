@@ -39,7 +39,7 @@ export const TOOLS: Anthropic.Tool[] = [
         dimensions: { type: 'array', items: { type: 'string', enum: dimEnum } },
         grain: { type: 'string', enum: ['day', 'week', 'month', 'quarter', 'year', 'all'] },
         start: date, end: date, filters,
-        compare: { type: 'string', enum: ['previous_period', 'previous_year'] },
+        compare: { type: 'string', enum: ['previous_period', 'previous_year'], description: 'With a grain, every bucket is compared with the bucket before it (or the same bucket last year); totals compare the whole range. Unfinished periods are compared over the elapsed days only.' },
         sort: { type: 'object', properties: { by: { type: 'string' }, dir: { type: 'string', enum: ['asc', 'desc'] } } },
         limit: { type: 'integer' },
         include_future: { type: 'boolean', description: 'Include future scheduled classes/bookings' },
@@ -265,7 +265,7 @@ export function summarise(r: AnyResult, maxRows = 60): string {
   return JSON.stringify({
     result_id: r.id, kind: r.kind, title: r.title, columns: r.columns.map((c) => `${c.key}:${c.format ?? ''}`),
     rows, row_count: r.rowCount, rows_shown: rows.length, totals: (r as { totals?: unknown }).totals,
-    period: (r as { period?: unknown }).period, extra: (r as { extra?: unknown }).extra,
+    period: { ...(r as { period?: object }).period, comparisons: undefined }, extra: (r as { extra?: unknown }).extra,
     notes: r.notes, checks: r.checks.filter((c) => !c.passed), verified: r.verified,
     definitions: r.definitions.map((d) => `${d.label}: ${d.description}${d.caveat ? ' CAVEAT: ' + d.caveat : ''}`),
   });

@@ -66,6 +66,8 @@ Pivot tabs, filtered copies (30+, 60+, Consolidated Members, Recurring), the old
 ## Business logic (the parts that matter)
 
 - **Lapsed / renewal / churn scope:** only recurring memberships count. Zero-value memberships and every name in `renewal.exclude_memberships_exact` (`server/config/business-rules.json`, exact match, case-insensitive) are excluded everywhere: the Churn and Renewals workspaces, the sheet renewal rate, the strict renewal analysis and the AI's answers. Edit that list to change the scope.
+- **Comparisons** (`server/src/semantic/periods.ts`): in a trend each month/week is compared with the one before it, or the same one last year (weeks: 52 weeks earlier). Unfinished periods are compared over the elapsed days only (1–29 Dec vs 1–29 Nov); membership expiries use the full period. February always means the whole of February.
+- **Filters:** `(blank)` matches records with no value. A filter a dataset cannot apply marks the result as unverified and says so.
 - **Format:** Barre / powerCycle / Strength Lab is derived from the class name (Other = hosted / unknown classes, excluded from comparisons).
 
 All of this is editable in `server/config/business-rules.json` or Settings › Business rules, then "Rebuild models".

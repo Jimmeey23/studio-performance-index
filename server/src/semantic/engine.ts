@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { warehouse, sqlString } from '../warehouse/db.js';
 import { DIMENSIONS, METRICS, metricById, modelById, type Format } from './metrics.js';
+import { bucketEnd, comparisonBuckets, comparisonSpan, mergeSpans, type Grain, type Span } from './periods.js';
 
 export const FilterSchema = z.object({
   dimension: z.string(),
@@ -25,6 +26,8 @@ export type QuerySpec = z.infer<typeof QuerySpecSchema>;
 
 export interface Column { key: string; label: string; kind: 'period' | 'dimension' | 'metric' | 'comparison' | 'change'; format?: Format | 'date' | 'text' }
 export interface Check { name: string; passed: boolean; detail: string }
+/** Exact dates behind the comparison figures of these metrics; byPeriod is keyed by the trend bucket's start date. */
+export interface ComparisonDates { metrics: string[]; start?: string; end?: string; byPeriod?: Record<string, [string, string]> }
 export interface QueryResult {
   id: string;
   kind: 'metrics';
@@ -39,7 +42,7 @@ export interface QueryResult {
   notes: string[];
   checks: Check[];
   verified: boolean;
-  period: { start?: string; end?: string; comparisonStart?: string; comparisonEnd?: string };
+  period: { start?: string; end?: string; comparisonStart?: string; comparisonEnd?: string; comparisons?: ComparisonDates[] };
   rowCount: number;
   truncated?: boolean;
 }
@@ -48,35 +51,18 @@ export class QueryError extends Error {}
 
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); // IST date
 
-function shift(start: string, end: string, mode: 'previous_period' | 'previous_year') {
-  const s = new Date(start + 'T00:00:00Z'), e = new Date(end + 'T00:00:00Z');
-  if (mode === 'previous_year') {
-    const ps = new Date(s); ps.setUTCFullYear(s.getUTCFullYear() - 1);
-    const pe = new Date(e); pe.setUTCFullYear(e.getUTCFullYear() - 1);
-    return { start: ps.toISOString().slice(0, 10), end: pe.toISOString().slice(0, 10) };
-  }
-  // previous period: same length immediately before; whole months map to whole months
-  const isMonthStart = s.getUTCDate() === 1;
-  const nextDay = new Date(e); nextDay.setUTCDate(e.getUTCDate() + 1);
-  const isMonthEnd = nextDay.getUTCDate() === 1;
-  if (isMonthStart && isMonthEnd) {
-    const months = (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + e.getUTCMonth() - s.getUTCMonth() + 1;
-    const ps = new Date(Date.UTC(s.getUTCFullYear(), s.getUTCMonth() - months, 1));
-    const pe = new Date(Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), 0));
-    return { start: ps.toISOString().slice(0, 10), end: pe.toISOString().slice(0, 10) };
-  }
-  const days = Math.round((e.getTime() - s.getTime()) / 864e5) + 1;
-  const pe = new Date(s); pe.setUTCDate(s.getUTCDate() - 1);
-  const ps = new Date(pe); ps.setUTCDate(pe.getUTCDate() - days + 1);
-  return { start: ps.toISOString().slice(0, 10), end: pe.toISOString().slice(0, 10) };
-}
+/** Datasets dated by an upcoming event (a membership's end date): days after today already hold real records. */
+const FORWARD_DATED = new Set(['memberships', 'membership_formats']);
+
+/** A dimension's displayed value: missing and empty values read "(blank)", for output and filters alike. */
+const dimText = (expr: string) => `coalesce(nullif(trim(cast(${expr} as varchar)), ''), '(blank)')`;
 
 function filterSql(expr: string, f: z.infer<typeof FilterSchema>): string {
   const vals = f.values.map((v) => (typeof v === 'number' ? String(v) : sqlString(String(v))));
-  const lowerVals = f.values.map((v) => sqlString(String(v).toLowerCase()));
+  const lowerVals = f.values.map((v) => sqlString(String(v).trim().toLowerCase()));
   switch (f.op) {
-    case 'in': return vals.length ? `lower(cast(${expr} as varchar)) in (${lowerVals.join(', ')})` : 'true';
-    case 'not_in': return vals.length ? `coalesce(lower(cast(${expr} as varchar)) not in (${lowerVals.join(', ')}), true)` : 'true';
+    case 'in': return vals.length ? `lower(${dimText(expr)}) in (${lowerVals.join(', ')})` : 'true';
+    case 'not_in': return vals.length ? `lower(${dimText(expr)}) not in (${lowerVals.join(', ')})` : 'true';
     case 'contains': return '(' + f.values.map((v) => `cast(${expr} as varchar) ilike ${sqlString('%' + v + '%')}`).join(' or ') + ')';
     case 'not_contains': return '(' + f.values.map((v) => `coalesce(cast(${expr} as varchar) not ilike ${sqlString('%' + v + '%')}, true)`).join(' and ') + ')';
     case 'gte': return `${expr} >= ${vals[0]}`;
@@ -86,9 +72,17 @@ function filterSql(expr: string, f: z.infer<typeof FilterSchema>): string {
   }
 }
 
-interface Compiled { sql: string; modelIds: string[]; notes: string[] }
+const notFiltered = (dimension: string, dataset: string, metrics: string[]): Check => ({
+  name: `filter:${dimension}:${dataset}`, passed: false,
+  detail: `The ${DIMENSIONS[dimension]?.label ?? dimension} filter does not apply to ${metrics.join(', ')}: ${dataset} has no such field, so ${metrics.length > 1 ? 'these figures are' : 'this figure is'} NOT filtered by it.`,
+});
 
-export function compile(spec: QuerySpec, range: { start?: string; end?: string }): Compiled {
+interface Compiled { sql: string; modelIds: string[]; notes: string[]; checks: Check[] }
+type Range = { start?: string; end?: string };
+
+/** `range` is one date range for every dataset, or the exact list of spans to read per dataset (empty = nothing). */
+export function compile(spec: QuerySpec, range: Range | ((modelId: string) => Span[])): Compiled {
+  const checks: Check[] = [];
   const notes: string[] = [];
   const metrics = spec.metrics.map((id) => {
     const mt = metricById.get(id);
@@ -112,18 +106,24 @@ export function compile(spec: QuerySpec, range: { start?: string; end?: string }
         const supported = Object.keys(sm.dims).join(', ');
         throw new QueryError(`Metric(s) ${mts.map((x) => x.id).join(', ')} come from ${sm.label}, which has no "${d}" dimension. Supported: ${supported}.`);
       }
-      select.push(`coalesce(cast(${expr} as varchar), '(blank)') as "${d}"`);
+      select.push(`${dimText(expr)} as "${d}"`);
     }
     for (const mt of mts) select.push(`${mt.sql} as "${mt.id}"`);
     const where: string[] = [];
     if (sm.defaultWhere && !(mid === 'sessions' && spec.include_future) && !(mid === 'visits' && spec.include_imported)) where.push(sm.defaultWhere);
-    if (range.start) where.push(`${sm.timeColumn} >= ${sqlString(range.start)}::timestamp`);
-    if (range.end) where.push(`${sm.timeColumn} < (${sqlString(range.end)}::date + interval 1 day)`);
+    const from = (d: string) => `${sm.timeColumn} >= ${sqlString(d)}::timestamp`, until = (d: string) => `${sm.timeColumn} < (${sqlString(d)}::date + interval 1 day)`;
+    if (typeof range === 'function') {
+      const spans = range(mid);
+      where.push(spans.length ? '(' + spans.map((x) => `(${from(x.start)} and ${until(x.end)})`).join(' or ') + ')' : 'false');
+    } else {
+      if (range.start) where.push(from(range.start));
+      if (range.end) where.push(until(range.end));
+    }
     for (const f of spec.filters) {
       if (!DIMENSIONS[f.dimension]) throw new QueryError(`Unknown filter dimension "${f.dimension}".`);
       const expr = sm.dims[f.dimension];
       if (!expr) {
-        notes.push(`Filter on ${f.dimension} could not be applied to ${sm.label} (no such field) — ${mts.map((x) => x.label).join(', ')} are NOT filtered by ${f.dimension}.`);
+        checks.push(notFiltered(f.dimension, sm.label, mts.map((x) => x.label)));
         continue;
       }
       where.push(filterSql(expr, f));
@@ -137,7 +137,7 @@ export function compile(spec: QuerySpec, range: { start?: string; end?: string }
   const sel = [...keys.map((k) => `"${k}"`), ...metrics.map((x) => `"${x.id}"`)];
   const sql = `with ${ctes.join(',\n')}\nselect ${sel.join(', ')} from ${from}`;
   if (modelIds.length > 1) notes.push(`Metrics come from ${modelIds.length} datasets; each was aggregated separately and joined on ${keys.length ? keys.join(' + ') : 'the period'} to avoid double counting.`);
-  return { sql, modelIds, notes };
+  return { sql, modelIds, notes, checks };
 }
 
 const fmtLabel = (id: string) => metricById.get(id)?.label ?? DIMENSIONS[id]?.label ?? (id === 'period' ? 'Period' : id);
@@ -158,11 +158,12 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
     notes.push(`No period given — used the last 14 complete months (${start} to ${end}).`);
   }
   if (end && end > t && !spec.include_future) {
-    notes.push(`Period ends after today (${t}); figures to ${t} only — the latest period is incomplete.`);
+    notes.push(`Period ends after today (${t}); the latest period is incomplete.`);
   }
 
   const compiled = compile(spec, { start, end });
-  notes.push(...compiled.notes);
+  notes.push(...compiled.notes, ...compiled.checks.map((c) => c.detail));
+  checks.push(...compiled.checks);
   const sqls = [compiled.sql];
   let rows = await db.all(compiled.sql);
 
@@ -182,46 +183,71 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
     }
   }
 
-  // Comparison period
-  let comparison: { start: string; end: string } | undefined;
+  // Comparison period (rules in periods.ts). Forward-dated datasets are compared in full, the rest up to today.
+  let comparison: Span | null = null;
+  let comparisons: ComparisonDates[] | undefined;
+  if (spec.compare && !(start && end)) notes.push('No comparison: it needs both a start and an end date.');
   if (spec.compare && start && end) {
-    comparison = shift(start, end, spec.compare);
-    const cc = compile({ ...spec, grain: spec.compare === 'previous_year' && spec.grain !== 'all' ? spec.grain : 'all' }, comparison);
+    const mode = spec.compare, grain = spec.grain === 'all' ? null : (spec.grain as Grain);
+    const isFull = (mid: string) => FORWARD_DATED.has(mid) || (mid === 'sessions' && !!spec.include_future);
+    const plan = (full: boolean) => {
+      const cut = full ? undefined : t;
+      return { span: comparisonSpan(start!, end!, mode, cut), buckets: grain ? comparisonBuckets(start!, end!, grain, mode, cut) : [] };
+    };
+    const plans = { full: plan(true), elapsed: plan(false) };
+    const planOf = (mid: string) => (isFull(mid) ? plans.full : plans.elapsed);
+    const spanOf = (mid: string) => { const x = planOf(mid).span; return x ? [x] : []; };
+    const modelOf = (id: string) => metricById.get(id)!.model;
+
+    const cc = compile(spec, grain ? (mid) => mergeSpans(planOf(mid).buckets) : spanOf);
     sqls.push(cc.sql);
     const prevRows = await db.all(cc.sql);
-    const keyOf = (r: Record<string, unknown>, withPeriod: boolean, shiftYear = false) => {
-      const parts = spec.dimensions.map((d) => String(r[d]));
-      if (withPeriod && r.period) {
-        const p = new Date(String(r.period).slice(0, 10) + 'T00:00:00Z');
-        if (shiftYear) p.setUTCFullYear(p.getUTCFullYear() + 1);
-        parts.unshift(p.toISOString().slice(0, 10));
+    const keyOf = (r: Record<string, unknown>, period?: string) => [...(period ? [period] : []), ...spec.dimensions.map((d) => String(r[d]))].join('\u0001');
+    const day = (v: unknown) => String(v).slice(0, 10);
+    const prevMap = new Map(prevRows.map((r) => [keyOf(r, grain ? day(r.period) : undefined), r]));
+    const prevKeys = { full: new Map(plans.full.buckets.map((x) => [x.current, x.key])), elapsed: new Map(plans.elapsed.buckets.map((x) => [x.current, x.key])) };
+    const num = (v: unknown) => (v === null || v === undefined || !isFinite(Number(v)) ? null : Number(v));
+    const change = (id: string, cur: number | null, prev: number | null) => cur === null || prev === null ? null
+      : metricById.get(id)!.format === 'percent' ? cur - prev : prev === 0 ? null : (cur - prev) / Math.abs(prev);
+    const withPrev = (row: Record<string, unknown>, prevOf: (id: string) => Record<string, unknown> | undefined) => {
+      for (const id of spec.metrics) {
+        const prev = num(prevOf(id)?.[id]);
+        row[`${id}__prev`] = prev;
+        row[`${id}__chg`] = change(id, num(row[id]), prev);
       }
-      return parts.join('\u0001');
+      return row;
     };
-    const usePeriod = spec.compare === 'previous_year' && spec.grain !== 'all';
-    const prevMap = new Map(prevRows.map((r) => [keyOf(r, usePeriod, true), r]));
-    rows = rows.map((r) => {
-      const p = prevMap.get(keyOf(r, usePeriod));
-      const o: Record<string, unknown> = { ...r };
-      for (const id of spec.metrics) {
-        const cur = Number(r[id]); const prev = p ? Number(p[id]) : null;
-        o[`${id}__prev`] = prev;
-        const fmt = metricById.get(id)!.format;
-        o[`${id}__chg`] = prev === null || !isFinite(cur) ? null : fmt === 'percent' ? cur - prev : prev === 0 ? null : (cur - prev) / Math.abs(prev);
-      }
-      return o;
-    });
+    const seen = new Set<string>();
+    rows = rows.map((r) => withPrev({ ...r }, (id) => {
+      const mid = modelOf(id);
+      if (!grain) { const k = keyOf(r); seen.add(k); return planOf(mid).span ? prevMap.get(k) : undefined; }
+      if (!r.period) return undefined;
+      const key = prevKeys[isFull(mid) ? 'full' : 'elapsed'].get(day(r.period));
+      return key ? prevMap.get(keyOf(r, key)) : undefined;
+    }));
     if (totals) {
-      const pt = (await db.all(compile({ ...spec, dimensions: [], grain: 'all' }, comparison).sql))[0];
-      for (const id of spec.metrics) {
-        totals[`${id}__prev`] = pt?.[id] ?? null;
-        const cur = Number(totals[id]), prev = Number(pt?.[id]);
-        totals[`${id}__chg`] = metricById.get(id)!.format === 'percent' ? cur - prev : prev ? (cur - prev) / Math.abs(prev) : null;
-      }
-    } else if (!spec.dimensions.length) {
-      // single-row result: totals are the row itself
+      const tc = compile({ ...spec, dimensions: [], grain: 'all' }, spanOf);
+      sqls.push(tc.sql);
+      const pt = (await db.all(tc.sql))[0];
+      withPrev(totals, (id) => (planOf(modelOf(id)).span ? pt : undefined));
     }
-    notes.push(`Compared with ${spec.compare === 'previous_year' ? 'the same period last year' : 'the previous period'}: ${comparison.start} to ${comparison.end}. Percent-format metrics show change in percentage points.`);
+
+    comparisons = (['elapsed', 'full'] as const).flatMap((k) => {
+      const metrics = spec.metrics.filter((id) => isFull(modelOf(id)) === (k === 'full'));
+      if (!metrics.length) return [];
+      const { span, buckets } = plans[k];
+      return [{ metrics, start: span?.start, end: span?.end, ...(grain ? { byPeriod: Object.fromEntries(buckets.map((x) => [x.current, [x.start, x.end] as [string, string]])) } : {}) }];
+    });
+    comparison = plans[comparisons.length === 1 && isFull(modelOf(spec.metrics[0])) ? 'full' : 'elapsed'].span;
+    const name = mode === 'previous_year' ? 'the same period last year' : 'the previous period';
+    if (!comparison) notes.push(`No comparison: the period starts after today (${t}).`);
+    else notes.push(`${grain ? 'Totals compared' : 'Compared'} with ${name}: ${comparison.start} to ${comparison.end}. Percent-format metrics show change in percentage points.`);
+    if (grain) notes.push(mode === 'previous_year' ? `Each ${grain} is compared with the same ${grain} last year${grain === 'week' ? ' (52 weeks earlier, so weekdays line up)' : ''}.` : `Each ${grain} is compared with the ${grain} before it.`);
+    if (comparison && end >= t && comparisons.some((c) => c.metrics.some((id) => !isFull(modelOf(id))))) notes.push(`Like for like: only the days up to today (${t}) are compared. Today is still in progress, so its own figures are not final.`);
+    if (end > t && comparisons.some((c) => c.metrics.some((id) => isFull(modelOf(id))))) notes.push('Membership expiries and scheduled classes are compared over the full period, because dates after today already have records.');
+    if (end >= t && compiled.modelIds.includes('teacher_month')) notes.push('Teacher payroll is monthly, so an unfinished month is compared with a complete one.');
+    const gone = grain ? 0 : prevRows.filter((r) => !seen.has(keyOf(r))).length;
+    if (spec.dimensions.length && gone) notes.push(`${gone} ${spec.dimensions.map((d) => DIMENSIONS[d].label.toLowerCase()).join(' × ')} value(s) had records in the comparison period but none now; they are not listed but are included in the totals.`);
   }
 
   // Sorting & limiting
@@ -243,7 +269,7 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
     for (const r of rows) {
       const p = String(r.period ?? '');
       if (!p) continue;
-      const pe = periodEnd(p, spec.grain);
+      const pe = bucketEnd(p.slice(0, 10), spec.grain as Grain);
       if (pe > t) r.__partial = true;
     }
   }
@@ -281,21 +307,12 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
     notes: [...new Set(notes)],
     checks,
     verified: checks.every((c) => c.passed),
-    period: { start, end, comparisonStart: comparison?.start, comparisonEnd: comparison?.end },
+    period: { start, end, comparisonStart: comparison?.start, comparisonEnd: comparison?.end, comparisons },
     rowCount: fullCount,
     truncated,
   };
 }
 
-function periodEnd(p: string, grain: string): string {
-  const d = new Date(p + 'T00:00:00Z');
-  if (grain === 'day') return p;
-  if (grain === 'week') d.setUTCDate(d.getUTCDate() + 6);
-  if (grain === 'month') { d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0); }
-  if (grain === 'quarter') { d.setUTCMonth(d.getUTCMonth() + 3); d.setUTCDate(0); }
-  if (grain === 'year') { d.setUTCFullYear(d.getUTCFullYear() + 1); d.setUTCDate(0); }
-  return d.toISOString().slice(0, 10);
-}
 const grainLabel = (g: string) => ({ day: 'Date', week: 'Week of', month: 'Month', quarter: 'Quarter', year: 'Year' } as Record<string, string>)[g] ?? 'Period';
 
 export function catalog() {
@@ -354,13 +371,14 @@ export async function runDrill(input: unknown) {
   const db = await warehouse();
   const where: string[] = [];
   const notes: string[] = [];
+  const checks: Check[] = [];
   if (sm.defaultWhere && !(mt.model === 'sessions' && d.include_future)) where.push(sm.defaultWhere);
   if (d.start) where.push(`${sm.timeColumn} >= ${sqlString(d.start)}::timestamp`);
   if (d.end) where.push(`${sm.timeColumn} < (${sqlString(d.end)}::date + interval 1 day)`);
   for (const f of d.filters) {
     const expr = sm.dims[f.dimension];
-    if (!expr) { notes.push(`Filter on ${f.dimension} not applicable to ${sm.label}.`); continue; }
-    where.push(f.values.length === 1 && f.values[0] === '(blank)' && f.op === 'in' ? `${expr} is null` : filterSql(expr, f));
+    if (!expr) { const c = notFiltered(f.dimension, sm.label, [mt.label]); checks.push(c); notes.push(c.detail); continue; }
+    where.push(filterSql(expr, f));
   }
   const scope = metricScope(mt.sql);
   const scoped = scope ? [...where, `(${scope})`] : where;
@@ -379,7 +397,7 @@ export async function runDrill(input: unknown) {
   const value = (await db.one(valueSql))?.v ?? null;
   const breakdowns: { dimension: string; label: string; rows: { value: string; metric: number | null; records: number }[] }[] = [];
   for (const dim of (DRILL_BREAKDOWNS[mt.model] ?? []).filter((x) => sm.dims[x] && !d.filters.some((f) => f.dimension === x && f.values.length === 1)).slice(0, 4)) {
-    const bs = await db.all<{ value: string; metric: number; records: number }>(`select coalesce(cast(${sm.dims[dim]} as varchar), '(blank)') as value, ${mt.sql} as metric, count(*) as records from ${sm.table}${w(where)} group by 1 order by 2 desc nulls last limit 12`);
+    const bs = await db.all<{ value: string; metric: number; records: number }>(`select ${dimText(sm.dims[dim])} as value, ${mt.sql} as metric, count(*) as records from ${sm.table}${w(where)} group by 1 order by 2 desc nulls last limit 12`);
     breakdowns.push({ dimension: dim, label: DIMENSIONS[dim].label, rows: bs });
   }
   const trend = await db.all(`select date_trunc('month', ${sm.timeColumn})::date::varchar as period, ${mt.sql} as metric from ${sm.table}${w(where)} group by 1 order by 1`);
@@ -396,6 +414,6 @@ export async function runDrill(input: unknown) {
     columns, rows, rowCount: total, truncated: total > rows.length,
     breakdowns, trend, sql: [recSql, valueSql], sources: [`${sm.source} (${sm.table})`],
     notes: [...notes, total > rows.length ? `Showing the latest ${rows.length.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')} records.` : `${total.toLocaleString('en-IN')} records.`],
-    checks: [], verified: true, definitions: [{ metric: mt.id, label: mt.label, description: mt.description, caveat: mt.caveat }],
+    checks, verified: checks.every((c) => c.passed), definitions: [{ metric: mt.id, label: mt.label, description: mt.description, caveat: mt.caveat }],
   };
 }

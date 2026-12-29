@@ -6,7 +6,7 @@ export interface Result {
   columns: Column[]; rows: Record<string, unknown>[]; totals?: Record<string, unknown>;
   sql: string[]; sources: string[]; notes: string[]; checks: Check[]; verified: boolean;
   definitions: { metric: string; label: string; description: string; caveat?: string }[];
-  period?: { start?: string; end?: string; comparisonStart?: string; comparisonEnd?: string };
+  period?: { start?: string; end?: string; comparisonStart?: string; comparisonEnd?: string; comparisons?: { metrics: string[]; start?: string; end?: string; byPeriod?: Record<string, [string, string]> }[] };
   spec?: Record<string, unknown>; extra?: Record<string, unknown>; rowCount: number; truncated?: boolean;
 }
 export interface Block {

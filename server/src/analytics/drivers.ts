@@ -66,7 +66,7 @@ export async function driverAnalysis(input: { metric: string; start: string; end
   return {
     id: 'r_' + crypto.randomBytes(5).toString('hex'), kind: 'driver_analysis', title: `What drove ${mt.label.toLowerCase()} — ${input.start} to ${input.end} vs ${compare === 'previous_year' ? 'last year' : 'previous period'}`,
     columns, rows, totals: { current: cur, previous: prev, change: totalChange }, sql: [], sources: [model.source ?? model.table], definitions: [{ metric: mt.id, label: mt.label, description: mt.description }],
-    notes: [`Total: ${cur} vs ${prev} (change ${totalChange}).`, additive ? 'Contribution = segment current − previous; shares sum to 100% within each dimension.' : base ? `Rate metric decomposed on ${metricById.get(base)!.label.toLowerCase()} weights: rate effect = weight now × change in segment rate; mix effect = change in weight × (segment's previous rate − overall previous rate).` : 'Rate metric without a base volume — segment changes shown, not additive.', ...notes],
-    checks: [], verified: true, rowCount: rows.length,
+    notes: [...tot.notes.filter((x) => /compar|like for like|NOT filtered/i.test(x)), `Total: ${cur} vs ${prev} (change ${totalChange}).`, additive ? 'Contribution = segment current − previous; shares sum to 100% within each dimension.' : base ? `Rate metric decomposed on ${metricById.get(base)!.label.toLowerCase()} weights: rate effect = weight now × change in segment rate; mix effect = change in weight × (segment's previous rate − overall previous rate).` : 'Rate metric without a base volume — segment changes shown, not additive.', ...notes],
+    checks: tot.checks, verified: tot.verified, rowCount: rows.length,
   } as unknown as AnyResult;
 }

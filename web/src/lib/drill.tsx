@@ -56,14 +56,16 @@ export function drillFor(result: Result, row: Record<string, unknown> | null, ke
   const metric = key.replace(/__(prev|chg)$/, '');
   if (key.endsWith('__chg') || !spec.metrics?.includes(metric)) return null;
   const prev = key.endsWith('__prev');
-  if (prev && spec.compare !== 'previous_year' && row?.period) return null;
+  // exact comparison dates from the server; results saved before these existed fall back to the calendar shift below
+  const cmp = prev ? result.period?.comparisons?.find((c) => c.metrics.includes(metric)) : undefined;
+  if (prev && !cmp && spec.compare !== 'previous_year' && row?.period) return null;
   const vals: Record<string, unknown> = { ...(row ?? {}), ...(slice ?? {}) };
   const dims = (spec.dimensions ?? []).filter((d) => d in vals && vals[d] !== undefined);
   const filters: DrillFilter[] = (spec.filters ?? []).filter((f) => !dims.includes(f.dimension));
   const context: string[] = [];
   for (const d of dims) { const v = vals[d] === null || vals[d] === '' ? '(blank)' : String(vals[d]); filters.push({ dimension: d, op: 'in', values: [v] }); context.push(v); }
-  let start = prev ? result.period?.comparisonStart : result.period?.start;
-  let end = prev ? result.period?.comparisonEnd : result.period?.end;
+  let start = prev ? (cmp ? cmp.start : result.period?.comparisonStart) : result.period?.start;
+  let end = prev ? (cmp ? cmp.end : result.period?.comparisonEnd) : result.period?.end;
   const grain = spec.grain ?? 'all';
   let p = vals.period as string | undefined;
   // derived period groupings (year / quarter) from grouped tables
@@ -72,12 +74,19 @@ export function drillFor(result: Result, row: Record<string, unknown> | null, ke
   if (!p && vals.__year !== undefined && vals.__year !== null) { p = `${vals.__year}-01-01`; g = 'year'; }
   if (p) {
     let s = String(p).slice(0, 10), e = periodEnd(s, g);
-    if (prev) { s = shiftYear(s, -1); e = shiftYear(e, -1); }
-    s = clip(s, start, end); e = clip(e, start, end);
-    start = s; end = e;
+    if (cmp?.byPeriod) {
+      const spans = Object.entries(cmp.byPeriod).filter(([k]) => k >= s && k <= e).map(([, v]) => v);
+      if (!spans.length) return null;
+      start = spans.reduce((a, v) => (v[0] < a ? v[0] : a), spans[0][0]);
+      end = spans.reduce((a, v) => (v[1] > a ? v[1] : a), spans[0][1]);
+    } else {
+      if (prev) { s = shiftYear(s, -1); e = shiftYear(e, -1); }
+      start = clip(s, start, end); end = clip(e, start, end);
+    }
     context.push(fmtPeriod(String(p).slice(0, 10), g === 'all' ? 'month' : g));
   } else if (start && end) context.push(`${fmtPeriod(start, 'day')} – ${fmtPeriod(end, 'day')}`);
-  if (prev) context.push('last year');
+  if (prev && (!start || !end)) return null;
+  if (prev) context.push(spec.compare === 'previous_year' ? 'last year' : 'previous period');
   const expected = row ? Number(row[key]) : slice ? null : result.totals ? Number(result.totals[key]) : null;
   return { metric, filters, start, end, include_future: spec.include_future, context, expected: isFinite(expected as number) ? expected : null };
 }

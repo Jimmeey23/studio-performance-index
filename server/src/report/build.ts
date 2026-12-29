@@ -278,8 +278,8 @@ export async function buildReport(raw: unknown): Promise<Report> {
   const wholeMonth = isWholeMonths(req.start, req.end) && periodMonths === 1;
   const period: Report['period'] = {
     start: req.start, end: req.end, label: periodLabel(req.start, req.end), days, months: periodMonths,
-    prevStart: P0.comparisonStart, prevEnd: P0.comparisonEnd, prevLabel: P0.comparisonStart && P0.comparisonEnd ? (wholeMonth ? monLabel(P0.comparisonStart) : periodLabel(P0.comparisonStart, P0.comparisonEnd)) : 'previous period',
-    lyStart: P1.comparisonStart, lyEnd: P1.comparisonEnd, lyLabel: P1.comparisonStart && P1.comparisonEnd ? (wholeMonth ? monLabel(P1.comparisonStart) : periodLabel(P1.comparisonStart, P1.comparisonEnd)) : 'last year',
+    prevStart: P0.comparisonStart, prevEnd: P0.comparisonEnd, prevLabel: P0.comparisonStart && P0.comparisonEnd ? periodLabel(P0.comparisonStart, P0.comparisonEnd) : 'previous period',
+    lyStart: P1.comparisonStart, lyEnd: P1.comparisonEnd, lyLabel: P1.comparisonStart && P1.comparisonEnd ? periodLabel(P1.comparisonStart, P1.comparisonEnd) : 'last year',
     ytdStart: ytd?.start, ytdEnd: ytd?.end, ytdMonths, ytdLabel: ytd ? `${s0.getUTCFullYear()} avg (${MON[0]}${ytdMonths > 1 ? `–${MON[ytdMonths - 1]}` : ''})` : 'YTD avg',
     compareLabel: wholeMonth ? 'the previous month' : 'the previous period', seriesLabels: months.map((m) => monLabel(`${m}-01`)),
   };
