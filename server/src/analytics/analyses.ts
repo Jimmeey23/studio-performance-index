@@ -1,7 +1,7 @@
 import { assertSafeSql } from './sqlGuard.js';
 import crypto from 'node:crypto';
 import { warehouse, sqlString } from '../warehouse/db.js';
-import { loadRules, membershipScopeSql, membershipScopeLabel } from '../warehouse/rules.js';
+import { loadRules, QUALIFYING_LABEL, membershipScopeSql, membershipScopeLabel } from '../warehouse/rules.js';
 import { runMetricsQuery, QueryError, type Column, type Check, type QueryResult } from '../semantic/engine.js';
 import { DIMENSIONS, metricById, modelById, METRICS, FORMAT } from '../semantic/metrics.js';
 import { forecastSeries, probAtLeast, stats } from './forecast.js';
@@ -250,9 +250,9 @@ export async function funnel(input: { type?: 'leads' | 'new_clients'; start?: st
   const start = input.start ?? monthStart(addMonths(t, -3));
   const end = input.end ?? lastDay(addMonths(t, -1));
   const type = input.type ?? 'leads';
-  const metrics = type === 'leads' ? ['leads', 'lead_trials', 'lead_conversions'] : ['new_clients', 'converted_clients', 'retained_clients'];
+  const metrics = type === 'leads' ? ['leads', 'lead_trials', 'lead_conversions'] : ['new_clients', 'converted_clients', 'converted_retained_clients'];
   const q = await runMetricsQuery({ metrics, start, end, dimensions: input.split_by ? [input.split_by] : [], filters: input.filters ?? [] });
-  const labels = type === 'leads' ? ['Leads', 'Trial completed', 'Converted'] : ['First visit (new)', 'Converted (paid)', 'Retained'];
+  const labels = type === 'leads' ? ['Leads', 'Trial completed', 'Converted'] : ['First visit (new)', 'Converted', 'Converted and retained'];
   const groups = input.split_by ? q.rows : [q.rows[0] ?? {}];
   const rows: Record<string, unknown>[] = [];
   for (const g of groups) {
@@ -284,60 +284,43 @@ export async function renewalAnalysis(input: { start?: string; end?: string; gro
   const start = input.start ?? monthStart(addMonths(t, -6));
   const end = input.end ?? lastDay(addMonths(t, -1));
   const groupBy = input.group_by ?? 'month';
-  const excl = [
-    '(' + (r.include_membership_patterns.map((p) => `lower(e.membership) like ${sqlString(p)}`).join(' or ') || 'true') + ')',
-    ...r.exclude_membership_patterns.map((p) => `lower(e.membership) not like ${sqlString(p)}`),
-  ].join(' and ');
-  const cats = r.renewal_categories.map((c) => sqlString(c)).join(',');
+  // Status, window and renewal purchase come from fct_memberships, so this always agrees with the renewal-rate metric.
   const base = `
-    with e as (
-      select membership_key, member_id, client_name, membership, location, city, end_date, start_ts, amount_paid, status
-      from fct_memberships e
-      where end_date between ${sqlString(start)}::date and ${sqlString(end)}::date and ${excl} and ${membershipScopeSql('e.membership', 'e.amount_paid')}${locFilter('location', input.locations)}),
-    rn as (
-      select e.membership_key, min(s.payment_ts) as renewal_ts, arg_min(s.product, s.payment_ts) as renewal_product,
-        arg_min(s.gross_amount, s.payment_ts) as renewal_value
-      from e join fct_sales s on s.member_id = e.member_id and s.category in (${cats})
-        and s.payment_date <= e.end_date + interval ${r.window_after_days} day
-        and s.payment_ts > coalesce(e.start_ts, e.end_date - interval 30 day) + interval 1 day
-      group by 1),
-    x as (select e.*, rn.renewal_ts, rn.renewal_product, rn.renewal_value, rn.renewal_ts is not null as renewed,
-      e.end_date + interval ${r.window_after_days} day > current_date as window_open from e left join rn using (membership_key))`;
+    with x as (
+      select membership_key, member_id, client_name, membership, location, city, end_date, amount_paid, status, window_closed,
+        status = 'Renewed' as renewed, status = 'Lapsed' as lapsed, status = 'Grace Period' as in_grace, not window_closed as window_open,
+        -- one purchase can renew two memberships; count its value once
+        case when row_number() over (partition by renewal_sale_item_id order by end_date) = 1 then renewal_value end as renewal_value
+      from fct_memberships
+      where end_date between ${sqlString(start)}::date and ${sqlString(end)}::date and ${membershipScopeSql('membership', 'amount_paid')}${locFilter('location', input.locations)})`;
+  const agg = `count(*) as expiring, count(*) filter (where renewed) as renewed, count(*) filter (where in_grace) as pending,
+      count(*) filter (where renewed and window_closed) / nullif(count(*) filter (where (renewed or lapsed) and window_closed), 0) as renewal_rate,
+      sum(renewal_value) filter (where renewed) as renewal_revenue, sum(amount_paid) filter (where lapsed) as lapsed_value`;
   const gcol = groupBy === 'month' ? `date_trunc('month', end_date)::date` : groupBy === 'location' ? `coalesce(location, '(blank)')` : groupBy === 'membership' ? `coalesce(membership, '(blank)')` : `'All'`;
-  const sql = `${base}
-    select ${gcol} as grp, count(*) as expiring, count(*) filter (where renewed) as renewed,
-      count(*) filter (where not renewed and window_open) as pending,
-      count(*) filter (where renewed) / nullif(count(*) filter (where renewed or not window_open), 0) as renewal_rate,
-      sum(renewal_value) filter (where renewed) as renewal_revenue, sum(amount_paid) filter (where not renewed and not window_open) as lapsed_value
-    from x group by 1 order by 1`;
+  const sql = `${base} select ${gcol} as grp, ${agg} from x group by 1 order by 1`;
   const rows = await db.all(sql);
-  const totSql = `${base} select count(*) expiring, count(*) filter (where renewed) renewed, count(*) filter (where not renewed and window_open) pending,
-      count(*) filter (where renewed) / nullif(count(*) filter (where renewed or not window_open), 0) renewal_rate,
-      sum(renewal_value) filter (where renewed) renewal_revenue, sum(amount_paid) filter (where not renewed and not window_open) lapsed_value from x`;
+  const totSql = `${base} select ${agg} from x`;
   const totals = (await db.all(totSql))[0];
   const extra: Record<string, unknown> = { start, end, groupBy, rules: r };
   if (input.include_list) {
     extra.atRisk = await db.all(`${base} select member_id, client_name, membership, location, end_date::varchar end_date, amount_paid from x where not renewed and window_open order by end_date limit 200`);
   }
   const sum = rows.reduce((a, x) => a + Number(x.expiring), 0);
-  const sheet = await db.one(`${base} select count(*) filter (where status = 'Renewed') / nullif(count(*) filter (where status in ('Renewed','Lapsed')), 0) as rate from x`);
-  extra.sheetStatusRenewalRate = sheet?.rate ?? null;
-  const notesExtra = sheet?.rate != null ? [`Cross-check: the Lapsed sheet's own status gives a renewal rate of ${(Number(sheet.rate) * 100).toFixed(1)}% for the same memberships (Renewed ÷ Renewed+Lapsed).`] : [];
   return {
     id: rid(), kind: 'renewals', title: 'Membership renewals',
     columns: [
       { key: 'grp', label: groupBy === 'month' ? 'Expiry month' : groupBy === 'location' ? 'Location' : groupBy === 'membership' ? 'Membership' : 'Group', kind: groupBy === 'month' ? 'period' : 'dimension', format: groupBy === 'month' ? 'date' : 'text' },
       { key: 'expiring', label: 'Expiring', kind: 'metric', format: 'number' },
       { key: 'renewed', label: 'Renewed', kind: 'metric', format: 'number' },
-      { key: 'pending', label: 'In grace period (window open)', kind: 'metric', format: 'number' },
+      { key: 'pending', label: 'Can still renew (grace period)', kind: 'metric', format: 'number' },
       { key: 'renewal_rate', label: 'Renewal rate', kind: 'metric', format: 'percent' },
       { key: 'renewal_revenue', label: 'Renewal revenue', kind: 'metric', format: 'currency' },
       { key: 'lapsed_value', label: 'Lapsed value', kind: 'metric', format: 'currency' },
     ],
     rows, totals, sql: [sql, totSql],
     sources: ['Lapsed New › Lapsed (fct_memberships)', 'Sales - Raw › Sales (fct_sales)'],
-    definitions: [{ metric: 'renewal_rate', label: 'Renewal rate', description: `A paid membership/package ending in the period counts as renewed if the same member bought a ${r.renewal_categories.join(' / ')} product after it started and no later than ${r.window_after_days} days after it ended. Rate = renewed ÷ (renewed + closed windows without renewal); memberships whose window is still open are excluded from the denominator.` }],
-    notes: [...notesExtra, `Scope: memberships matching ${r.include_membership_patterns.join(', ')}; excluded ${r.exclude_membership_patterns.join(', ')}; ${membershipScopeLabel()}.`, 'The sheet status counts any later purchase (incl. single classes) as a renewal, so it runs higher than the strict membership/package repurchase rate.', `Expiry window ${start} → ${end}.`, 'Edit the window and exclusions in config/business-rules.json.'],
+    definitions: [{ metric: 'renewal_rate', label: 'Renewal rate', description: `A membership ending in the period is renewed if the member makes a qualifying purchase after buying it and no later than ${r.window_after_days} days after it ends. Qualifying = ${QUALIFYING_LABEL}. Rate = renewed ÷ (renewed + lapsed), counting only memberships whose ${r.window_after_days} days have passed.` }],
+    notes: [`Scope: ${membershipScopeLabel()}.`, `Memberships ending ${start} → ${end}. Those that ended in the last ${r.window_after_days} days without a renewal can still renew: they are shown separately and left out of the rate.`],
     checks: [{ name: 'reconcile:expiring', passed: sum === Number(totals?.expiring), detail: `Groups sum to ${sum}; total ${totals?.expiring}.` }],
     verified: sum === Number(totals?.expiring), rowCount: rows.length, extra,
   };

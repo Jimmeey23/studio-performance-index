@@ -46,7 +46,7 @@ export async function buildLearned(): Promise<string> {
   const st = await q({ metrics: ['revenue', 'paying_clients', 'transactions', 'atv', 'visits', 'new_clients', 'conversion_rate'], dimensions: ['location'], ...P, limit: 30 });
   const totRev = st.reduce((a, r) => a + Number(r.revenue ?? 0), 0);
   L.push('\n## Studios (last 12 months)', ...st.filter((r) => !blank(r.location) && Number(r.revenue) > 0).sort((a, b) => Number(b.revenue) - Number(a.revenue))
-    .map((r) => `- ${r.location}: revenue ${v(r.revenue, 'currency')} (${totRev ? ((Number(r.revenue) / totRev) * 100).toFixed(1) : '—'}% of total), ${v(r.paying_clients, 'number')} paying clients, ATV ${v(r.atv, 'currency')}, ${v(r.visits, 'number')} visits, ${v(r.new_clients, 'number')} new clients, trial→paid ${v(r.conversion_rate, 'percent')}`));
+    .map((r) => `- ${r.location}: revenue ${v(r.revenue, 'currency')} (${totRev ? ((Number(r.revenue) / totRev) * 100).toFixed(1) : '—'}% of total), ${v(r.paying_clients, 'number')} paying clients, ATV ${v(r.atv, 'currency')}, ${v(r.visits, 'number')} visits, ${v(r.new_clients, 'number')} new clients, new client conversion ${v(r.conversion_rate, 'percent')}`));
 
   // monthly benchmarks per studio
   const bm = await q({ metrics: ['revenue', 'visits', 'new_clients', 'conversion_rate', 'fill_rate', 'class_average', 'sheet_renewal_rate', 'leads'], dimensions: ['location'], grain: 'month', ...P, limit: 2000 });
@@ -55,7 +55,7 @@ export async function buildLearned(): Promise<string> {
   const avg = (rs: Record<string, unknown>[], k: string) => { const xs = rs.map((r) => Number(r[k])).filter((x) => isFinite(x) && x !== 0); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; };
   L.push('\n## Typical month per studio (12-month monthly averages — use as benchmarks)');
   for (const [loc, rs] of [...byLoc.entries()].filter(([, rs]) => rs.length >= 3).sort((a, b) => (avg(b[1], 'revenue') ?? 0) - (avg(a[1], 'revenue') ?? 0))) {
-    L.push(`- ${loc}: revenue ${v(avg(rs, 'revenue'), 'currency')}, visits ${v(avg(rs, 'visits'), 'number')}, new clients ${v(avg(rs, 'new_clients'), 'number')}, trial→paid ${v(avg(rs, 'conversion_rate'), 'percent')}, fill ${v(avg(rs, 'fill_rate'), 'percent')}, class average ${v(avg(rs, 'class_average'), 'decimal')}, renewal (sheet) ${v(avg(rs, 'sheet_renewal_rate'), 'percent')}, leads ${v(avg(rs, 'leads'), 'number')}`);
+    L.push(`- ${loc}: revenue ${v(avg(rs, 'revenue'), 'currency')}, visits ${v(avg(rs, 'visits'), 'number')}, new clients ${v(avg(rs, 'new_clients'), 'number')}, new client conversion ${v(avg(rs, 'conversion_rate'), 'percent')}, fill ${v(avg(rs, 'fill_rate'), 'percent')}, class average ${v(avg(rs, 'class_average'), 'decimal')}, renewal (sheet) ${v(avg(rs, 'sheet_renewal_rate'), 'percent')}, leads ${v(avg(rs, 'leads'), 'number')}`);
   }
 
   // seasonality
@@ -93,7 +93,7 @@ export async function buildLearned(): Promise<string> {
   const totL = lc.reduce((a, r) => a + Number(r.leads ?? 0), 0);
   L.push('\n## Lead channels (last 12 months)', ...lc.filter((r) => !blank(r.channel)).sort((a, b) => Number(b.leads) - Number(a.leads)).map((r) => `- ${r.channel}: ${v(r.leads, 'number')} leads (${totL ? ((Number(r.leads) / totL) * 100).toFixed(1) : '—'}%), lead→trial ${v(r.lead_to_trial_rate, 'percent')}, lead→member ${v(r.lead_conversion_rate, 'percent')}`));
   const nm = await q({ metrics: ['new_clients', 'conversion_rate', 'retention_rate'], dimensions: ['new_client_type'], ...P, limit: 20 });
-  L.push('\n## New-client mix by first-visit type (last 12 months — conversion differs hugely by type)', ...nm.filter((r) => !blank(r.new_client_type)).sort((a, b) => Number(b.new_clients) - Number(a.new_clients)).map((r) => `- ${r.new_client_type}: ${v(r.new_clients, 'number')} new clients, trial→paid ${v(r.conversion_rate, 'percent')}, retained ${v(r.retention_rate, 'percent')}`));
+  L.push('\n## New-client mix by first-visit type (last 12 months — conversion differs hugely by type)', ...nm.filter((r) => !blank(r.new_client_type)).sort((a, b) => Number(b.new_clients) - Number(a.new_clients)).map((r) => `- ${r.new_client_type}: ${v(r.new_clients, 'number')} new clients, new client conversion ${v(r.conversion_rate, 'percent')}, retained ${v(r.retention_rate, 'percent')}`));
 
   L.push('\n(These are context and benchmarks only. Always quote numbers from tool results in answers.)');
   const md = L.join('\n');

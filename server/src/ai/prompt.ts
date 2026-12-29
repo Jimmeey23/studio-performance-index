@@ -1,6 +1,6 @@
 import { warehouse } from '../warehouse/db.js';
 import { catalog } from '../semantic/engine.js';
-import { loadRules } from '../warehouse/rules.js';
+import { loadRules, QUALIFYING_LABEL } from '../warehouse/rules.js';
 import { brandContext } from './brandBrain.js';
 
 let coverageCache: { at: number; text: string } | null = null;
@@ -48,11 +48,12 @@ ${cat.metrics.map((m) => `- ${m.id} — ${m.label} [${m.dataset}, ${m.format}]: 
 # Business rules in force
 - Revenue = cash collected on successful, non-voided sale items, incl. GST (net_revenue excludes GST). Sales revenue (cash) ≠ recognised class value / class revenue (usage-based value of credits consumed) — never add them together and always say which one you are using.
 - New clients come from the first-visit cohort; "Not New" clients are legacy imports and excluded. Conversion and retention are measured on the first-visit cohort, so recent cohorts are still maturing — say so when relevant.
-- Renewals (strict, default): a paid membership/package ending in a period is renewed if the same member buys a ${rules.renewal.renewal_categories.join('/')} product after it started and up to ${rules.renewal.window_after_days} days after it ends; intro/trial/complimentary/staff products excluded. The Lapsed sheet's own status ("Renewed"/"Lapsed", metric sheet_renewal_rate) counts any later purchase and runs higher. Use renewal_analysis and always say which definition you quote.
-- Lapse vs grace (governed, ${rules.renewal.grace_days ?? 30} days): a membership that ended without renewal is in the Grace Period until it is ${rules.renewal.grace_days ?? 30}+ days past its end date, and only then Lapsed. Always report grace (grace_memberships / grace_value) and genuinely lapsed (lapsed_memberships / lapsed_value) separately; churn_rate and sheet_renewal_rate use Renewed + Lapsed only.
+- New client conversion (official): a new client makes a qualifying purchase at any time after the first visit; there is no day limit. Qualifying = ${QUALIFYING_LABEL}. Lead conversion uses the same purchase rule from the lead's creation date.
+- Renewal (official): a member makes a qualifying purchase no later than ${rules.renewal.window_after_days} days after the membership ends. sheet_renewal_rate and renewal_analysis both use this rule and always agree; there is no other renewal rate. It covers only memberships whose ${rules.renewal.window_after_days} days have passed, so it is empty for recent months: quote renewed_so_far_rate there, say it is provisional, and never compare it with closed months.
+- Lapse vs grace: an unrenewed membership is in the Grace Period for ${rules.renewal.window_after_days} days after it ends and only then Lapsed. Always report grace (grace_memberships / grace_value) and lapsed (lapsed_memberships / lapsed_value) separately.
 - Win-back = purchase by a client whose last attended visit was ${rules.winback.inactive_days}+ days earlier.
 - Visits: from 2024 Check-ins are the source of truth; earlier history comes from the Bookings export; imported legacy visits and future bookings are excluded by default.
-- Lead "Converted At" is the date the lead was linked to a member record, NOT a sale. Use Conversion Status (lead_conversions).
+- Lead "Converted At" is the date the lead was linked to a member record, NOT a sale. Use lead_conversions (based on sales). crm_lead_conversions is the CRM's own status, for audit only.
 - There is no target data unless loaded in Settings › Targets; target_vs_actual will tell you.
 
 # House reporting style (the user's standing preferences)

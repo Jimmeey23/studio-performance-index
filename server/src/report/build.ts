@@ -37,7 +37,7 @@ export const ReportRequestSchema = z.object({
 /** Topics a custom report can cover — the executive sections plus deeper dives. */
 export const TOPICS = [
   { id: 'sales', title: 'Sales', blurb: 'Revenue, transactions, pricing, product mix and payment methods.' },
-  { id: 'new_clients', title: 'New Clients & Conversion', blurb: 'First visits, second visits, trial→paid conversion and early retention.' },
+  { id: 'new_clients', title: 'New Clients & Conversion', blurb: 'First visits, second visits, new client conversion and early retention.' },
   { id: 'leads', title: 'Lead & Funnel Health', blurb: 'Lead volume, sources, trials, conversion, pipeline and ad efficiency.' },
   { id: 'trainers', title: 'Trainer Performance', blurb: 'Class average, fill, empty classes, yield and newcomer conversion by trainer.' },
   { id: 'classes', title: 'Class Performance & Booking Behaviour', blurb: 'Schedule productivity, fill heatmap, strongest and weakest classes.' },
@@ -164,7 +164,17 @@ async function kpis(ctx: Ctx, metrics: string[], extra: Filter[] = []): Promise<
       });
     }
   }
+  // a provisional rate next to closed periods would always look like a fall
+  const soFar = out.get('renewed_so_far_rate');
+  if (soFar) Object.assign(soFar, { chg: null, chgLy: null, chgYtd: null });
   return valid.map((m) => out.get(m)!).filter(Boolean);
+}
+/** The renewal rate is empty until 60 days after the period; until then headline figures show the provisional rate under its own name. */
+async function headlineKpis(ctx: Ctx, metrics: string[]): Promise<Kpi[]> {
+  const ks = await kpis(ctx, metrics);
+  const i = ks.findIndex((k) => k.id === 'sheet_renewal_rate' && k.value === null);
+  if (i >= 0) ks.splice(i, 1, ...await kpis(ctx, ['renewed_so_far_rate']));
+  return ks;
 }
 
 let seq = 0;
@@ -268,8 +278,8 @@ export async function buildReport(raw: unknown): Promise<Report> {
   const months = Array.from({ length: 14 }, (_, i) => iso(new Date(Date.UTC(se.getUTCFullYear(), se.getUTCMonth() - 13 + i, 1))).slice(0, 7));
   const ctx: Ctx = { req, ytd, periodMonths, series: { start: seriesStart, end: seriesEnd, months }, results };
 
-  let head = await kpis(ctx, ['revenue', 'paying_visiting_clients', 'visiting_clients', 'visits', 'new_clients', 'conversion_rate', 'fill_rate', 'sheet_renewal_rate']);
-  let scorecard = await kpis(ctx, ['revenue', 'net_revenue', 'transactions', 'atv', 'paying_clients', 'discount_rate', 'visits', 'visiting_clients', 'paying_visiting_clients', 'visits_per_client',
+  let head = await headlineKpis(ctx, ['revenue', 'paying_visiting_clients', 'visiting_clients', 'visits', 'new_clients', 'conversion_rate', 'fill_rate', 'sheet_renewal_rate']);
+  let scorecard = await headlineKpis(ctx, ['revenue', 'net_revenue', 'transactions', 'atv', 'paying_clients', 'discount_rate', 'visits', 'visiting_clients', 'paying_visiting_clients', 'visits_per_client',
     'leads', 'lead_to_trial_rate', 'lead_conversion_rate', 'new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate', 'classes', 'fill_rate', 'class_average', 'empty_class_rate', 'revenue_per_attendee',
     'memberships_expiring', 'sheet_renewal_rate', 'churn_rate', 'lapsed_value', 'late_cancel_rate']);
 
@@ -315,19 +325,19 @@ export async function buildReport(raw: unknown): Promise<Report> {
 
   if (want('new_clients')) {
   /* 2 · New clients & conversion */
-  const nc = await kpis(ctx, ['new_clients', 'second_visit_rate', 'converted_clients', 'retained_clients']);
+  const nc = await kpis(ctx, ['new_clients', 'second_visit_rate', 'converted_clients', 'converted_retained_clients']);
   const v = (id: string) => nc.find((k) => k.id === id)?.value ?? null;
-  await add({ id: 'new_clients', kicker: kick(), title: 'New Clients & Conversion', icon: 'UserPlus', summary: 'First visits, the second visit, trial→paid conversion, speed to convert and early value.',
+  await add({ id: 'new_clients', kicker: kick(), title: 'New Clients & Conversion', icon: 'UserPlus', summary: 'First visits, the second visit, new client conversion, speed to convert and early value. Conversion has no day limit, so recent months still rise as clients buy later; part of any gap to older months is only time.',
     kpiIds: ['new_clients', 'second_visit_rate', 'zero_return_rate', 'conversion_rate', 'retention_rate', 'avg_days_to_convert', 'avg_first_purchase', 'new_client_avg_ltv'],
-    charts: [await trend(ctx, 'New clients — 14 months vs last year', ['new_clients'], { compare: true }), await trend(ctx, 'Second-visit and trial→paid conversion — 14 months', ['second_visit_rate', 'conversion_rate'], { chart: 'line' })],
+    charts: [await trend(ctx, 'New clients — 14 months vs last year', ['new_clients'], { compare: true }), await trend(ctx, 'Second-visit and new client conversion — 14 months', ['second_visit_rate', 'conversion_rate'], { chart: 'line' })],
     tables: [await table(ctx, 'Trial products', ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate'], ['trial_product'], { limit: 8 }),
       await table(ctx, 'First-visit format', ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate'], ['format'], { extra: NOT_OTHER, limit: 4 }),
       await table(ctx, 'First-visit time of day', ['new_clients', 'conversion_rate'], ['prime_time'], { limit: 2 })],
     visuals: { funnel: [
       { label: 'First visits', value: v('new_clients') },
       { label: 'Came back for a 2nd visit', value: v('new_clients') !== null && v('second_visit_rate') !== null ? Math.round(v('new_clients')! * v('second_visit_rate')!) : null },
-      { label: 'Converted to paid', value: v('converted_clients') },
-      { label: 'Retained', value: v('retained_clients') },
+      { label: 'Converted', value: v('converted_clients') },
+      { label: 'Converted and retained', value: v('converted_retained_clients') },
     ] } });
 
   }
@@ -405,7 +415,7 @@ export async function buildReport(raw: unknown): Promise<Report> {
   const ren = await executeTool('renewal_analysis', { start: req.start, end: req.end, group_by: 'none', ...L }).catch(() => ({ result: undefined }));
   if (ren.result) results.push(ren.result);
   await add({ id: 'churn', kicker: kick(), title: 'Lapsed & Membership Churn', icon: 'UserMinus', summary: 'Recurring memberships ending in the period — renewals, lapses and value at stake (zero-value and non-recurring memberships excluded).',
-    kpiIds: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'memberships_other_status', 'sheet_renewal_rate', 'churn_rate', 'lapsed_value', 'grace_value', 'expiring_value', 'members_expiring', 'lapsed_members', 'grace_members'],
+    kpiIds: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'memberships_other_status', 'sheet_renewal_rate', 'renewed_so_far_rate', 'churn_rate', 'lapsed_value', 'grace_value', 'expiring_value', 'members_expiring', 'lapsed_members', 'grace_members'],
     charts: [await trend(ctx, 'Renewal vs churn rate — 14 months', ['sheet_renewal_rate', 'churn_rate'], { chart: 'line' }), await trend(ctx, 'Lapsed vs renewed memberships — 14 months', ['lapsed_memberships', 'grace_memberships', 'memberships_renewed_flag'], { chart: 'stacked_bar' })],
     tables: [await table(ctx, 'By membership', ['memberships_expiring', 'sheet_renewal_rate', 'churn_rate', 'lapsed_value'], ['membership'], { limit: 10 }),
       await table(ctx, 'By product family', ['memberships_expiring', 'sheet_renewal_rate', 'lapsed_value'], ['product_family'], { limit: 6 }),

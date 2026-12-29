@@ -16,7 +16,8 @@ export interface BusinessRules {
     new_client_is_new_contains?: string;
     trial_not_attended_values?: string[];
   };
-  renewal: { window_after_days: number; grace_days?: number; renewal_categories: string[]; include_membership_patterns: string[]; exclude_membership_patterns: string[]; exclude_zero_value?: boolean; exclude_memberships_exact?: string[] };
+  qualifying_purchase?: { categories: string[] };
+  renewal: { window_after_days: number; sales_history_from?: string; exclude_zero_value?: boolean; exclude_memberships_exact?: string[] };
   winback: { inactive_days: number };
   churn: { inactive_days: number };
   reporting: { default_trailing_months: number; exclude_incomplete_current_month_from_trends: boolean; week_start: string; location_groups?: Record<string, string[]> };
@@ -39,8 +40,13 @@ export function saveRules(r: BusinessRules) {
   fs.writeFileSync(file, JSON.stringify(r, null, 2));
 }
 
-/** Days after a membership's end date during which an unrenewed member is in grace (not yet lapsed). */
-export const graceDays = (): number => Math.max(0, Math.round(Number(loadRules().renewal.grace_days ?? 30)));
+/** Days after a membership's end date in which a purchase still renews it. Until they pass, an unrenewed membership is in grace, not lapsed. */
+export const renewalDays = (): number => Math.max(0, Math.round(Number(loadRules().renewal.window_after_days ?? 60)));
+
+export const qualifyingCategories = (): string[] => loadRules().qualifying_purchase?.categories ?? ['Memberships', 'Class Packages', 'Single Classes', 'Private Training'];
+/** The one definition of a qualifying purchase, over an fct_sales alias. Used for conversion, lead conversion and renewal. */
+export const qualifyingSaleSql = (a = 's'): string => `(${a}.category in (${qualifyingCategories().map((c) => `'${c.replace(/'/g, "''")}'`).join(', ')}) and ${a}.item_value > 0)`;
+export const QUALIFYING_LABEL = 'a paid membership, class pack, single class or session (intro offers, retail, credits and free items do not count)';
 
 const norm = (sql: string) => `regexp_replace(lower(trim(${sql})), '\\s+', ' ', 'g')`;
 /**
@@ -75,7 +81,7 @@ const inList = (col: string, vals: string[]) => (vals.length ? `coalesce(${col},
 /** SQL predicates for lead outcomes (status column `status`, flags is_trial_completed / is_converted). */
 export function leadStatusSql(kind: 'qualified' | 'disqualified' | 'lost' | 'unresponsive'): string {
   const r = leadRules();
-  if (kind === 'qualified') return `(${inList('status', r.qualified_statuses)} or coalesce(is_trial_completed, false) or coalesce(is_converted, false))`;
+  if (kind === 'qualified') return `(${inList('status', r.qualified_statuses)} or coalesce(is_trial_completed, false) or coalesce(is_converted, false) or coalesce(crm_converted, false))`;
   return inList('status', kind === 'disqualified' ? r.disqualified_statuses : kind === 'lost' ? r.lost_statuses : r.unresponsive_statuses);
 }
 /** Channel for a lead source, from the governed mapping (exact names, then patterns, then fallback). */

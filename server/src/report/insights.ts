@@ -140,7 +140,7 @@ export function digest(r: Report): string {
     if (s.stats?.length) L.push('  STATS: ' + s.stats.map((x) => `${x.label} ${fmtVal(x.value, x.format)}${x.note ? ` (${x.note})` : ''}`).join('; '));
     if (s.definitions?.length && s.id.endsWith('method')) L.push('  METHOD: ' + s.definitions.slice(0, 5).map((d) => `${d.term}: ${d.text}`).join(' | '));
     if (v?.funnel) L.push('  FUNNEL: ' + v.funnel.map((f) => `${f.label} ${f.value ?? 'n/a'}`).join(' → '));
-    if (v?.strict) L.push(`  Strict renewal rate (membership/package repurchase within 30 days): ${fmtVal(v.strict.renewal_rate, 'percent')}; renewed ${v.strict.renewed} of ${v.strict.expiring} (pending ${v.strict.pending})`);
+    if (v?.strict) L.push(`  Renewals (qualifying purchase within 60 days of the end date; rate covers closed windows only): ${fmtVal(v.strict.renewal_rate, 'percent')}; renewed ${v.strict.renewed} of ${v.strict.expiring} (${v.strict.pending} can still renew)`);
     if (v?.formats) v.formats.forEach((f) => L.push(`  FORMAT ${f.format}: ` + f.kpis.map((k) => `${k.label} ${fmtVal(k.value, k.format)} (${fmtChg(k)} vs ${P.prevLabel}, ${fmtChg(k, 'chgLy')} vs ${P.lyLabel})`).join('; ')));
     if (v?.spotlight?.length) L.push('  TOP DRAW TRAINERS: ' + v.spotlight.map((t) => `${t.name} avg ${fmtVal(t.avg, 'decimal')} over ${t.classes} classes, fill ${fmtVal(t.fill, 'percent')}`).join('; '));
     if (v?.heatmap) {

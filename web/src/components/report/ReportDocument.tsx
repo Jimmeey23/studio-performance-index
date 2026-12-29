@@ -658,7 +658,7 @@ export function ReportDocument({ data: raw, insights, aiLoading, layout = DEFAUL
       })}</div>), B('charts', s.charts.length === 1 ? soloChart(s.charts[0], 200) : <div className="rp-grid-2">{s.charts.map((c) => chart(c, 180))}</div>)]);
     },
     churn: (s) => section(s, [B('kpis', kpiGrid(s.kpis)),
-      ...(s.visuals?.strict ? [B('strict', <div className="rp-note"><b>Strict renewal rate</b> (membership / package repurchased within 30 days of expiry): <b>{fmt(s.visuals.strict.renewal_rate, 'percent')}</b> — {s.visuals.strict.renewed} renewed of {Number(s.visuals.strict.expiring) - Number(s.visuals.strict.pending)} closed windows, {s.visuals.strict.pending} still open. Zero-value and non-recurring memberships are excluded.</div>)] : []),
+      ...(s.visuals?.strict ? [B('strict', <div className="rp-note"><b>Renewals</b> (qualifying purchase within 60 days of the end date): {s.visuals.strict.renewed} of {s.visuals.strict.expiring} renewed, {s.visuals.strict.pending} can still renew. Final rate: <b>{s.visuals.strict.renewal_rate == null ? 'available once the 60 days have passed' : fmt(s.visuals.strict.renewal_rate, 'percent')}</b>. Zero-value and non-recurring memberships are excluded.</div>)] : []),
       B('charts', s.charts.length === 1 ? soloChart(s.charts[0], 200) : <div className="rp-grid-2">{s.charts.map((c) => chart(c, 190))}</div>)]),
     late: (s) => section(s, [B('kpis', kpiGrid(s.kpis)), B('charts', <div className="rp-grid-62">{s.charts[0] && chart(s.charts[0], 200)}{s.charts[1] && chart(s.charts[1], 200)}</div>)]),
     road: (s) => {

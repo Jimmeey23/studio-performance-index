@@ -86,7 +86,7 @@ export async function runQualityChecks(db: Db): Promise<QualityRow[]> {
   // 4. status vocabularies (so business rules can be verified)
   if (await has('fct_new_clients')) {
     const v = await db.all(`select conversion_status v, count(*) n from fct_new_clients group by 1 order by 2 desc`);
-    push({ check_id: 'vocab:conversion_status', severity: 'info', area: 'fct_new_clients', value: v.length, detail: `Conversion Status values: ${v.map((x) => `${x.v ?? '(blank)'}=${x.n}`).join(', ')}. Treated as converted: ${rules.status_values.converted_values.join(', ')}.` });
+    push({ check_id: 'vocab:conversion_status', severity: 'info', area: 'fct_new_clients', value: v.length, detail: `Conversion Status values: ${v.map((x) => `${x.v ?? '(blank)'}=${x.n}`).join(', ')}. Audit only: conversion is measured on the sales ledger (business rules › qualifying_purchase).` });
   }
   if (await has('fct_leads')) {
     const v = await db.all(`select trial_status v, count(*) n from fct_leads group by 1 order by 2 desc limit 12`);

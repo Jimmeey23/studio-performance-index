@@ -65,7 +65,7 @@ Pivot tabs, filtered copies (30+, 60+, Consolidated Members, Recurring), the old
 
 ## Business logic (the parts that matter)
 
-- **Lapsed / renewal / churn scope:** only recurring memberships count. Zero-value memberships and every name in `renewal.exclude_memberships_exact` (`server/config/business-rules.json`, exact match, case-insensitive) are excluded everywhere: the Churn and Renewals workspaces, the sheet renewal rate, the strict renewal analysis and the AI's answers. Edit that list to change the scope.
+- **Lapsed / renewal / churn scope:** only recurring memberships count. Zero-value memberships and every name in `renewal.exclude_memberships_exact` (`server/config/business-rules.json`, exact match, case-insensitive) are excluded everywhere: the Churn and Renewals workspaces, the renewal rate, the renewal analysis and the AI's answers. Edit that list to change the scope.
 - **Comparisons** (`server/src/semantic/periods.ts`): in a trend each month/week is compared with the one before it, or the same one last year (weeks: 52 weeks earlier). Unfinished periods are compared over the elapsed days only (1–29 Dec vs 1–29 Nov); membership expiries use the full period. February always means the whole of February.
 - **Filters:** `(blank)` matches records with no value. A filter a dataset cannot apply marks the result as unverified and says so.
 - **Format:** Barre / powerCycle / Strength Lab is derived from the class name (Other = hosted / unknown classes, excluded from comparisons).
@@ -74,7 +74,9 @@ All of this is editable in `server/config/business-rules.json` or Settings › B
 
 - **Revenue** = cash collected on succeeded sale items, incl. GST: Payment Value (Incl VAT) less money credits redeemed and refunds. `net_revenue` excludes GST. Money credits count once, when bought. Migrated / complimentary records carry no payment and are kept out (`stg_sales_excluded`). Sales revenue is kept separate from *recognised class value* (the per-visit value of credits used), and the two are never added together.
 - **New clients / conversion / retention**: first-visit cohort from Part 1 › New. "Not New" legacy imports are excluded. Recent cohorts are flagged as still maturing.
-- **Renewals (strict)**: a paid membership or package ending in the period counts as renewed if the same member buys a Membership or Class Package after it started and within 30 days of it ending. Intro, trial, complimentary and staff products are excluded. The Lapsed sheet's own "Renewed/Lapsed" status counts any later purchase, so it runs higher (about 74% vs 52% for May–Oct 2026). Both are reported, labelled.
+- **Qualifying purchase** (`qualifying_purchase` in `server/config/business-rules.json`): a paid membership, class pack, single class or session. Intro offers, retail, credits, gift cards, studio hire and free items do not count.
+- **New client conversion:** a new client makes a qualifying purchase at any time after the first visit (no day limit; the payment for the first class itself does not count). **Lead conversion** uses the same purchase rule from the lead's creation date.
+- **Renewal:** the member makes a qualifying purchase no later than 60 days after the membership ends. Until then an unrenewed membership is in the grace period; afterwards it is lapsed. Renewal and churn rates count only memberships whose 60 days have passed; "Renewed so far" covers the rest and is provisional. The statuses in the sheets are kept as audit columns only.
 - **Win-back** = a purchase by a client whose last attended visit was 90+ days earlier.
 - **Locations** are normalised to canonical names with city and type. Unmapped values appear on the Data health page.
 - **Defaults**: the last complete month (never the month in progress), 14-month trends with prior-year months alongside, and paying vs total clients side by side.

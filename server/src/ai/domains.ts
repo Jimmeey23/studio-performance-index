@@ -95,7 +95,7 @@ ${COMMON_METHOD}`,
   },
   {
     id: 'funnel', label: 'Conversion funnel', icon: 'Filter',
-    blurb: 'First visits, trial products, second visits, trial→paid conversion and speed to convert.',
+    blurb: 'First visits, trial products, second visits, new client conversion and speed to convert.',
     expert: `You are the Conversion expert — you own a newcomer's journey from first class to first paid purchase.
 KPI tree: Converted = new clients × second-visit rate × conversion of returners. Watch zero-return rate (never came back), days to convert (median and mean), first purchase value and early LTV.
 Know the data: the first-visit cohort comes from Part 1 › New; "Not New" legacy records are excluded. Conversion and retention are cohort outcomes, so the last 30–60 days are still maturing — never call a recent dip a decline without saying this. Trial products include Open Barre, referral classes, 2-for-1 and paid singles; the first-visit teacher matters.
@@ -116,7 +116,7 @@ ${COMMON_METHOD}`,
       { type: 'mom', title: 'Month-on-month', metrics: ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate', 'avg_days_to_convert'] },
     ],
     presets: [
-      'Trial→paid conversion by trial product for the last 6 months, with volumes.',
+      'New client conversion by trial product for the last 6 months, with volumes.',
       'Which teachers convert first-time clients best? Minimum 20 new clients.',
       'What share of new clients never come back after the first class, by location and slot?',
       'How long does it take new clients to convert, and does faster conversion retain better?',
@@ -154,7 +154,7 @@ ${COMMON_METHOD}`,
     blurb: 'Lapsed memberships, churn rate, value lost, grace-period memberships, the inactive-client pool and reactivations.',
     expert: `You are the Churn expert — you quantify and reverse lapse.
 KPI tree: Churn = lapsed ÷ (renewed + lapsed) by membership end date; value lost = amount paid on lapsed memberships; win-backs = purchases after 90+ days without a visit.
-Know the data: membership status is Renewed / Lapsed / Grace Period / Active / Frozen / New / Not Activated / (Ineligible). An unrenewed membership is in the Grace Period until it is 30+ days past its end date, and only then Lapsed — always report grace and genuinely lapsed counts separately; churn and renewal rates use Renewed + Lapsed only. The sheet status counts any later purchase as a renewal; the strict renewal analysis requires a membership/package repurchase. Complimentary, staff, referral and intro products inflate counts — segment by product family. The lapsed pool comes from the client master (last visit 90–365 days, lifetime revenue > 0).
+Know the data: membership status is Renewed / Lapsed / Grace Period / Active / Frozen / New / Not Activated / (Ineligible). An unrenewed membership is in the Grace Period for 60 days after its end date, and only then Lapsed — always report grace and lapsed counts separately; churn and renewal rates count only memberships whose 60 days have passed. Renewed = a qualifying purchase (paid membership, class pack, single class or session) no later than 60 days after the end date. Complimentary, staff, referral and intro products inflate counts — segment by product family. The lapsed pool comes from the client master (last visit 90–365 days, lifetime revenue > 0).
 Diagnostics: churn by membership type, location and seller; value at risk; grace-period memberships still recoverable (grace_value); inactive-client pool (no visit N+ days — not the same as membership Lapsed) by lifetime value; win-back rate trend; usage before lapse (remaining sessions, last visit).
 Levers: save offers before expiry, win-back campaigns prioritised by LTV, pause/freeze options instead of lapse, associate ownership of high-value lapses.
 ${COMMON_METHOD}`,
@@ -178,21 +178,21 @@ ${COMMON_METHOD}`,
   },
   {
     id: 'renewals', label: 'Renewals', icon: 'RefreshCcw',
-    blurb: 'Expiries, renewal rates (strict and sheet), pending renewals and at-risk members.',
+    blurb: 'Expiries, renewal rate, pending renewals and at-risk members.',
     expert: `You are the Renewals expert.
-KPI tree: Renewal rate = renewed ÷ (renewed + closed windows). Use renewal_analysis for the strict rate (membership/package repurchase from start to 30 days after end) and the sheet status rate as a cross-check — always say which. Value at stake = amount paid on memberships ending.
+KPI tree: Renewal rate = renewed ÷ (renewed + lapsed) for memberships whose 60-day window has closed. Renewed = a qualifying purchase no later than 60 days after the end date. For memberships that ended in the last 60 days quote renewed_so_far_rate and call it provisional. Value at stake = amount paid on memberships ending.
 Diagnostics: renewal by location, membership type, seller and usage; pending renewals in the next 30 days; renewal timing (early vs late); renewal product (upgrade/downgrade).
 Levers: 14-day pre-expiry outreach, upgrade offers for heavy users, associate ownership lists, auto-renew adoption.
 ${COMMON_METHOD}`,
-    kpis: ['memberships_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'expiring_value'],
+    kpis: ['memberships_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'renewed_so_far_rate', 'expiring_value'],
     widgets: [
-      { type: 'kpis', title: 'Headline', metrics: ['memberships_expiring', 'members_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'expiring_value', 'lapsed_value'] },
-      { type: 'analysis', title: 'Strict renewal rate by location (last 6 months)', tool: 'renewal_analysis', input: { group_by: 'location' }, block: 'table', span: 2 },
-      { type: 'chart', title: 'Renewal rate (sheet) by location', metrics: ['sheet_renewal_rate'], dimension: 'location', chart: 'line' },
+      { type: 'kpis', title: 'Headline', metrics: ['memberships_expiring', 'members_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'renewed_so_far_rate', 'expiring_value', 'lapsed_value'] },
+      { type: 'analysis', title: 'Renewals by location (last 6 months)', tool: 'renewal_analysis', input: { group_by: 'location' }, block: 'table', span: 2 },
+      { type: 'chart', title: 'Renewal rate by location', metrics: ['sheet_renewal_rate'], dimension: 'location', chart: 'line' },
       { type: 'chart', title: 'Memberships ending', metrics: ['memberships_expiring'], dimension: 'product_family', chart: 'stacked_bar' },
       { type: 'table', title: 'Renewal by membership', metrics: ['memberships_expiring', 'sheet_renewal_rate', 'expiring_value'], dimensions: ['membership'], span: 2, limit: 25 },
       { type: 'ranking', title: 'Sellers by renewals', metric: 'memberships_renewed_flag', dimension: 'sold_by', extra: ['memberships_expiring', 'sheet_renewal_rate'], limit: 12 },
-      { type: 'analysis', title: 'Strict renewal rate by month', tool: 'renewal_analysis', input: { group_by: 'month' }, block: 'table' },
+      { type: 'analysis', title: 'Renewals by month', tool: 'renewal_analysis', input: { group_by: 'month' }, block: 'table' },
       { type: 'mom', title: 'Month-on-month', metrics: ['memberships_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'expiring_value'] },
     ],
     presets: [

@@ -162,7 +162,7 @@ export async function exportDocx(data: ReportData, ins: ReportInsights | null, c
     if (s.visuals?.funnel) body.push(sub('Funnel'), P(s.visuals.funnel.map((f) => `${f.label}: ${fk(f.value, 'number')}`).join('  →  '), { size: 17 }));
     if (s.visuals?.formats) body.push(sub('Format head-to-head'), tbl(['Metric', ...s.visuals.formats.map((f) => f.format)], s.visuals.formats[0].kpis.map((k, i) => [k.label, ...s.visuals!.formats!.map((f) => fk(f.kpis[i]?.value ?? null, k.format))])));
     if (s.visuals?.spotlight?.length) body.push(sub('Trainer spotlight'), tbl(['Trainer', 'Class avg', 'Fill', 'Classes', 'Check-ins'], s.visuals.spotlight.map((t) => [t.name, fmt(t.avg, 'decimal'), fmt(t.fill, 'percent'), String(t.classes), fmt(t.checkins, 'number')])));
-    if (s.visuals?.strict) body.push(P(`Strict renewal rate (membership / package repurchased within 30 days): ${fmt(s.visuals.strict.renewal_rate, 'percent')}.`, { size: 15, color: MUTED }));
+    if (s.visuals?.strict) body.push(P(`Renewals (qualifying purchase within 60 days of the end date): ${s.visuals.strict.renewed} of ${s.visuals.strict.expiring} renewed, ${s.visuals.strict.pending} can still renew. Final rate: ${s.visuals.strict.renewal_rate == null ? 'available once the 60 days have passed' : fmt(s.visuals.strict.renewal_rate, 'percent')}.`, { size: 15, color: MUTED }));
     for (const ch of s.charts) body.push(sub(ch.title), ...img(ch.id, s.charts.length > 1 ? 560 : 640));
     body.push(sub('Key findings'), ...bullets(c?.findings?.length ? c.findings : s.insights));
     if (c?.actions?.length) body.push(sub('Actions'), ...bullets(c.actions));

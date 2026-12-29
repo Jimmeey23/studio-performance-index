@@ -70,7 +70,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'renewal_analysis',
-    description: 'Membership renewal rates for memberships ending in a window, recomputed from the sales ledger (with the sheet status as cross-check). Group by month, location or membership; include_list returns members whose renewal window is still open (at-risk list).',
+    description: 'Membership renewal rates for memberships ending in a window, based on the sales ledger (renewed = a qualifying purchase no later than 60 days after the end date; same figures as sheet_renewal_rate). Group by month, location or membership; include_list returns members whose renewal window is still open (at-risk list).',
     input_schema: { type: 'object', properties: { start: date, end: date, group_by: { type: 'string', enum: ['month', 'location', 'membership', 'none'] }, locations: { type: 'array', items: { type: 'string' } }, include_list: { type: 'boolean' } } },
   },
   {
@@ -80,7 +80,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'winback_analysis',
-    description: 'Win-backs/reactivations: purchases by clients inactive for N+ days before buying, by month or location, plus the current inactive-client pool (paying clients with no visit for N+ days — a visit-inactivity measure, distinct from membership status Lapsed, which means 30+ days past membership end without renewal).',
+    description: 'Win-backs/reactivations: purchases by clients inactive for N+ days before buying, by month or location, plus the current inactive-client pool (paying clients with no visit for N+ days — a visit-inactivity measure, distinct from membership status Lapsed, which means more than 60 days past membership end without renewal).',
     input_schema: { type: 'object', properties: { start: date, end: date, inactive_days: { type: 'integer' }, group_by: { type: 'string', enum: ['month', 'location'] } } },
   },
   {
@@ -141,7 +141,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'lead_channel_analysis',
-    description: 'Full lead funnel by channel and source: leads → trials completed → purchasing members (sale on/after lead creation), with CRM conversion, retention and LTV, per studio, plus a studio × channel conversion matrix. Returns several tables.',
+    description: 'Full lead funnel by channel and source: leads → trials completed → purchasing members (qualifying purchase on/after lead creation, same as lead_conversions), with CRM status, retention and LTV, per studio, plus a studio × channel conversion matrix. Returns several tables.',
     input_schema: { type: 'object', properties: { start: date, end: date, locations: { type: 'array', items: { type: 'string' } } }, required: ['start', 'end'] },
   },
   {

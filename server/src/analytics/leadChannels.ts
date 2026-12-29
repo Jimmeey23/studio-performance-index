@@ -6,15 +6,13 @@
  * • Leads: CRM leads created in the period (❖ PM - Leads ❖ › ◉ Leads), studio = the lead's centre.
  * • Channel: the governed source → channel mapping (config/business-rules.json → leads.channels).
  * • Trials completed: the lead's trial status shows a completed trial.
- * • Purchasing members: leads whose member record has a qualifying sale on or after the lead was created
- *   (Momence sales; retail, money credits, partner credits, intro / 2-for-1 newcomer offers, test, voided and
- *   zero-value items excluded) — a sale, not just a linked member record.
+ * • Purchasing members: leads whose member made a qualifying purchase on or after the lead was created (fct_leads.is_converted).
  * • Converted / retained / LTV: the CRM's own conversion & retention status and lifetime value for the lead.
  */
 import crypto from 'node:crypto';
 import type { Column } from '../semantic/engine.js';
 import { warehouse, sqlString } from '../warehouse/db.js';
-import { leadChannelSql, leadStatusSql, leadRules } from '../warehouse/rules.js';
+import { leadChannelSql, leadStatusSql, leadRules, QUALIFYING_LABEL } from '../warehouse/rules.js';
 import type { AnalysisResult } from './analyses.js';
 
 interface Lead { id: string; month: string; studio: string; source: string; channel: string; trial: boolean; purch: boolean; conv: boolean; ret: boolean; ltv: number; qual: boolean; disq: boolean; unresp: boolean }
@@ -46,15 +44,10 @@ async function loadLeads(start: string, end: string, locations: string[]): Promi
   const rows = await db.all<Record<string, unknown>>(`
     with l as (
       select lead_id, member_id, created_ts, strftime(created_ts, '%Y-%m') as month, coalesce(location, '(no studio)') as studio, coalesce(nullif(trim(source), ''), '(blank)') as source,
-        ${leadChannelSql('source')} as channel, coalesce(is_trial_completed, false) as trial, coalesce(is_converted, false) as conv, coalesce(is_retained, false) as ret, coalesce(ltv, 0) as ltv,
+        ${leadChannelSql('source')} as channel, coalesce(is_trial_completed, false) as trial, coalesce(is_converted, false) as purch, coalesce(crm_converted, false) as conv, coalesce(is_retained, false) as ret, coalesce(ltv, 0) as ltv,
         coalesce(${leadStatusSql('qualified')}, false) as qual, coalesce(${leadStatusSql('disqualified')}, false) as disq, coalesce(${leadStatusSql('unresponsive')}, false) as unresp
-      from fct_leads where created_ts::date between ${sqlString(start)} and ${sqlString(end)}${lf}),
-    p as (
-      select distinct l.lead_id from l join fct_sales s on s.member_id = l.member_id and s.payment_ts >= l.created_ts
-      where l.member_id is not null and not coalesce(s.is_voided, false) and coalesce(s.item_value, 0) > 0
-        and coalesce(s.category, '') <> 'Retail' and coalesce(s.product_group, '') not in ('Money Credit', 'Gift Card', 'Tip', 'Test')
-        and not regexp_matches(lower(coalesce(s.product, '')), '(2 for 1|credit|intro pack|^test$)'))
-    select l.* exclude (member_id, created_ts), p.lead_id is not null as purch from l left join p using (lead_id)`);
+      from fct_leads where created_ts::date between ${sqlString(start)} and ${sqlString(end)}${lf})
+    select * exclude (member_id, created_ts) from l`);
   return rows.map((r) => ({ id: String(r.lead_id), month: String(r.month), studio: String(r.studio), source: String(r.source), channel: String(r.channel), trial: !!r.trial, purch: !!r.purch, conv: !!r.conv, ret: !!r.ret, ltv: Number(r.ltv) || 0, qual: !!r.qual, disq: !!r.disq, unresp: !!r.unresp }));
 }
 
@@ -74,7 +67,7 @@ export const LEAD_METHOD = () => {
   return [
     { term: 'Leads', text: 'CRM leads created in the period; studio = the centre on the lead.' },
     { term: 'Trials completed', text: 'Leads whose trial status shows a completed trial.' },
-    { term: 'Purchasing members', text: 'Leads whose member record has a qualifying Momence sale on or after the date the lead was created. Excluded: retail, money credits, gift cards, partner credits, intro packs and 2-for-1 newcomer offers, test, voided and zero-value items.' },
+    { term: 'Purchasing members', text: `Leads whose member made a qualifying purchase on or after the date the lead was created: ${QUALIFYING_LABEL}.` },
     { term: 'Lead→trial / Trial→member / Lead→member', text: 'Trials ÷ leads; purchasing members ÷ trials; purchasing members ÷ leads.' },
     { term: 'Converted / Retained / LTV', text: "The CRM's conversion and retention status for the lead and its recorded lifetime value." },
     { term: 'Lead statuses', text: `Qualified = ${lr.qualified_statuses.join(' / ')} or a completed trial or conversion; Disqualified = ${lr.disqualified_statuses.join(' / ')}; Lost = ${lr.lost_statuses.join(' / ')}; Unresponsive = ${lr.unresponsive_statuses.join(' / ')}` },
@@ -224,7 +217,7 @@ export async function leadChannelReport(input: { start: string; end: string; loc
     k('l_purch', 'Purchasing members', T.purch, 'number', 'Leads with a qualifying sale on/after lead creation.'),
     k('l_l2m', 'Lead→member', rate(T.purch, T.leads), 'percent', 'Purchasing members ÷ leads.'),
     k('l_t2m', 'Trial→member', rate(T.purch, T.trials), 'percent', 'Purchasing members ÷ trials.'),
-    k('lead_conversions', `Converted · ${T.ret} retained`, T.conv, 'number', 'CRM conversion status.'),
+    k('crm_lead_conversions', `Converted in the CRM · ${T.ret} retained`, T.conv, 'number', 'CRM conversion status (audit figure).'),
     k('lead_ltv', 'LTV', T.ltv, 'currency', 'Lifetime value recorded on the leads.'),
   ];
   return { sections, headline, summaryTables: [{ result: studioScorecard(), style: undefined as 'heat' | 'grouped' | undefined }], insights: { highlights, concerns, recommendations: recs.slice(0, 8) } };

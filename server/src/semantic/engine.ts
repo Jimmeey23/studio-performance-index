@@ -401,8 +401,8 @@ export async function runDrill(input: unknown) {
     breakdowns.push({ dimension: dim, label: DIMENSIONS[dim].label, rows: bs });
   }
   const trend = await db.all(`select date_trunc('month', ${sm.timeColumn})::date::varchar as period, ${mt.sql} as metric from ${sm.table}${w(where)} group by 1 order by 1`);
-  const numericKeys = new Set(['gross_amount', 'tax_amount', 'discount_amount', 'paid_amount', 'capacity', 'booked', 'checked_in', 'late_cancelled', 'revenue', 'complimentary', 'first_purchase_value', 'days_to_convert', 'visits_post_trial', 'ltv', 'visits', 'spend', 'impressions', 'clicks', 'ad_leads', 'cpl', 'amount_paid', 'total_sessions', 'remaining_sessions', 'penalty_amount', 'hours_before_class', 'sessions', 'empty_sessions', 'customers', 'new_clients', 'converted', 'retained']);
-  const currency = new Set(['gross_amount', 'tax_amount', 'discount_amount', 'paid_amount', 'revenue', 'first_purchase_value', 'ltv', 'spend', 'cpl', 'amount_paid', 'penalty_amount']);
+  const numericKeys = new Set(['gross_amount', 'tax_amount', 'discount_amount', 'paid_amount', 'capacity', 'booked', 'checked_in', 'late_cancelled', 'revenue', 'complimentary', 'conversion_value', 'days_to_convert', 'visits_post_trial', 'ltv', 'visits', 'spend', 'impressions', 'clicks', 'ad_leads', 'cpl', 'amount_paid', 'total_sessions', 'remaining_sessions', 'penalty_amount', 'hours_before_class', 'sessions', 'empty_sessions', 'customers', 'new_clients', 'converted', 'retained']);
+  const currency = new Set(['gross_amount', 'tax_amount', 'discount_amount', 'paid_amount', 'revenue', 'conversion_value', 'ltv', 'spend', 'cpl', 'amount_paid', 'penalty_amount']);
   const columns: Column[] = sm.drill.columns.map(([, k, label]) => ({
     key: k, label, kind: numericKeys.has(k) ? 'metric' : 'dimension',
     format: k === 'fill' ? 'percent' : currency.has(k) ? 'currency' : numericKeys.has(k) ? 'number' : 'text',

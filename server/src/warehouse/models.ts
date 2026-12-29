@@ -9,7 +9,7 @@
  */
 import crypto from 'node:crypto';
 import { Db, sqlString } from './db.js';
-import { loadRules, graceDays, type BusinessRules } from './rules.js';
+import { loadRules, qualifyingSaleSql, renewalDays, type BusinessRules } from './rules.js';
 import { log } from '../util/log.js';
 import { FORMAT_MODELS } from './formatModels.js';
 
@@ -88,6 +88,9 @@ const SALES_BASE = `
 const SALES_VALID = (r: BusinessRules) => `sale_item_id is not null and payment_ts is not null and item_value is not null
         and payment_status in (${inList(r.revenue.valid_payment_statuses)})
         and not (refund_amount > 0 and refund_amount >= item_value - 1)`;
+
+/** Product names differ between tabs ("Studio 4 Class Package" vs "4 Class Package"); this strips the parts that vary. */
+const PRODUCT_KEY = (c: string) => `trim(regexp_replace(lower(${c}), '(^studio |^new studio | membership| package|[.!])', '', 'g'))`;
 
 export const MODELS: ModelDef[] = [
   {
@@ -295,10 +298,10 @@ export const MODELS: ModelDef[] = [
   {
     name: 'fct_new_clients',
     grain: 'One row per client (member_id) — first-visit / trial cohort record',
-    description: 'First visit, trial product, conversion and retention outcome per client. New clients = Is New contains "new"; trials = every member who attended a session in the New sheet.',
+    description: 'First visit, trial product, conversion and retention outcome per client. is_converted = a qualifying purchase in the sales ledger at any time after the first visit (conversion_ts / conversion_product / conversion_value); conversion_status is what the sheet says, kept for audit. New clients = Is New contains "new"; trials = every member who attended a session in the New sheet.',
     sourceOfTruth: 'Day End Report - Part 1 › New',
     raw: { n: 'raw_new_clients' },
-    deps: ['dim_location'],
+    deps: ['dim_location', 'fct_sales'],
     key: 'member_id',
     sql: (r) => `
       with n as (
@@ -319,18 +322,33 @@ export const MODELS: ModelDef[] = [
           p57_txt({{n:conversion_speed_bucket?}}) as conversion_speed_bucket, p57_num({{n:trial_paid_amount?}}) as trial_paid_amount,
           _row_num
         from raw_new_clients
-      )
-      select n.* exclude (_row_num),
+        where p57_txt({{n:member_id}}) is not null
+        qualify row_number() over (partition by p57_txt({{n:member_id}}) order by _row_num desc) = 1
+      ),
+      q as (
+        select s.member_id, s.payment_ts, s.payment_date, s.product, s.category, s.item_value, ${PRODUCT_KEY('s.product')} as product_key,
+          row_number() over (partition by s.member_id, ${PRODUCT_KEY('s.product')} order by s.payment_ts, s.sale_item_id) as nth_of_product,
+          row_number() over (partition by s.member_id, s.category order by s.payment_ts, s.sale_item_id) as nth_of_category
+        from fct_sales s where ${qualifyingSaleSql('s')}),
+      conv as (
+        select n.member_id, min(q.payment_ts) as conversion_ts, arg_min(q.product, q.payment_ts) as conversion_product, arg_min(q.item_value, q.payment_ts) as conversion_value
+        from n join q on q.member_id = n.member_id and q.payment_ts > n.first_visit_ts
+        -- the first class is sometimes paid for just after it starts: that payment is the first visit, not a conversion
+        where not (q.payment_date = cast(n.first_visit_ts as date)
+          and ((n.trial_product is not null and q.nth_of_product = 1 and q.product_key = ${PRODUCT_KEY('n.trial_product')})
+            or (n.trial_product is null and q.nth_of_category = 1 and q.category = 'Single Classes')))
+        group by 1)
+      select n.* exclude (_row_num, days_to_convert), n.days_to_convert as sheet_days_to_convert,
+        c.conversion_ts, c.conversion_product, c.conversion_value,
+        date_diff('day', cast(n.first_visit_ts as date), cast(c.conversion_ts as date)) as days_to_convert,
         cast(first_visit_ts as date) as first_visit_date, date_trunc('month', first_visit_ts)::date as cohort_month,
         -- new client = "Is New" contains the configured word (e.g. "New - Trial Class"); trial = attended a session (every member in the New sheet)
         coalesce(lower(is_new_label) like ${sqlString('%' + (r.status_values.new_client_is_new_contains ?? 'new').toLowerCase() + '%')}, false) as is_new_client,
         first_visit_ts is not null and coalesce(lower(is_new_label), '') not in (${inList(r.status_values.trial_not_attended_values ?? ['not attended'])}) as is_trial,
-        coalesce(lower(conversion_status) in (${inList(r.status_values.converted_values)}), false) as is_converted,
+        is_new_client and c.conversion_ts is not null as is_converted,
         coalesce(lower(retention_status) in (${inList(r.status_values.retained_values)}), false) as is_retained,
         coalesce(l.city, null) as city
-      from n left join dim_location l on l.location = n.first_visit_location
-      where member_id is not null
-      qualify row_number() over (partition by member_id order by _row_num desc) = 1`,
+      from n left join conv c using (member_id) left join dim_location l on l.location = n.first_visit_location`,
   },
   {
     name: 'fct_late_cancellations',
@@ -356,32 +374,38 @@ export const MODELS: ModelDef[] = [
   {
     name: 'fct_teacher_month',
     grain: 'One row per teacher × location × month',
-    description: 'Teacher payroll aggregates: sessions, customers, paid value, new clients taught, conversions and retention.',
+    description: 'Teacher payroll aggregates: sessions, customers, paid value. New clients, conversions and retention are counted from fct_new_clients by first-visit teacher, studio and month.',
     sourceOfTruth: 'Day End Report - Part 1 › Payroll',
     raw: { x: 'raw_teacher_month' },
-    deps: ['dim_location'],
+    deps: ['dim_location', 'fct_new_clients'],
     key: 'teacher_month_key',
     sql: () => `
+      with nc as (
+        select first_visit_teacher as teacher, first_visit_location as location, cohort_month as month, count(*) as new_clients,
+          count(*) filter (where is_converted) as converted, count(*) filter (where is_retained) as retained
+        from fct_new_clients where is_new_client and first_visit_teacher is not null group by 1, 2, 3),
+      pay as (
       select md5(coalesce(p57_txt({{x:teacher_id}}),'') || '|' || coalesce(p57_txt(t.{{x:location}}),'') || '|' || coalesce(p57_txt({{x:month_year}}),'')) as teacher_month_key,
         p57_txt({{x:teacher_id}}) as teacher_id, p57_txt({{x:teacher_name}}) as teacher, p57_loc(t.{{x:location}}) as location,
         p57_month({{x:month_year}})::date as month,
         coalesce(p57_num({{x:total_sessions}}),0) as sessions, coalesce(p57_num({{x:total_empty_sessions}}),0) as empty_sessions,
         coalesce(p57_num({{x:total_non_empty_sessions}}),0) as non_empty_sessions, coalesce(p57_num({{x:total_customers}}),0) as customers,
-        coalesce(p57_num({{x:total_paid}}),0) as paid_amount, coalesce(p57_num({{x:new}}),0) as new_clients,
-        coalesce(p57_num({{x:converted}}),0) as converted, coalesce(p57_num({{x:retained}}),0) as retained,
+        coalesce(p57_num({{x:total_paid}}),0) as paid_amount,
         coalesce(p57_num({{x:barre_sessions?}}),0) as barre_sessions, coalesce(p57_num({{x:cycle_sessions?}}),0) as cycle_sessions,
         coalesce(p57_num({{x:strength_sessions?}}),0) as strength_sessions, l.city
       from raw_teacher_month t left join dim_location l on l.location = p57_loc(t.{{x:location}})
       where p57_txt({{x:teacher_id}}) is not null and p57_month({{x:month_year}}) is not null
-      qualify row_number() over (partition by teacher_month_key order by _row_num desc) = 1`,
+      qualify row_number() over (partition by teacher_month_key order by _row_num desc) = 1)
+      select pay.*, coalesce(nc.new_clients, 0) as new_clients, coalesce(nc.converted, 0) as converted, coalesce(nc.retained, 0) as retained
+      from pay left join nc on nc.teacher = pay.teacher and nc.location is not distinct from pay.location and nc.month = pay.month`,
   },
   {
     name: 'fct_leads',
     grain: 'One row per lead (lead_id)',
-    description: 'CRM leads with source, channel, stage, associate, centre and funnel outcomes. NB: "Converted At" in the sheet is when the lead was linked to a member record, not a sale.',
+    description: 'CRM leads with source, channel, stage, associate, centre and funnel outcomes. is_converted = the linked member made a qualifying purchase on or after the lead was created; crm_converted = what the CRM says, kept for audit. NB: "Converted At" in the sheet is when the lead was linked to a member record, not a sale.',
     sourceOfTruth: '❖ PM - Leads ❖ › ◉ Leads',
     raw: { x: 'raw_leads' },
-    deps: ['dim_location'],
+    deps: ['dim_location', 'fct_sales'],
     key: 'lead_id',
     sql: (r) => `
       with x as (
@@ -399,7 +423,8 @@ export const MODELS: ModelDef[] = [
         coalesce(l.city, p57_host_city(host_id)) as city,
         ${likeAny('trial_status', r.status_values.trial_completed_patterns)} as is_trial_completed,
         (${likeAny('trial_status', r.status_values.trial_scheduled_patterns)} or ${likeAny('trial_status', r.status_values.trial_completed_patterns)}) as is_trial_booked,
-        coalesce(lower(conversion_status) in (${inList(r.status_values.lead_converted_values)}), false) as is_converted,
+        exists (select 1 from fct_sales s where s.member_id = x.member_id and s.payment_ts >= x.created_ts and ${qualifyingSaleSql('s')}) as is_converted,
+        coalesce(lower(conversion_status) in (${inList(r.status_values.lead_converted_values)}), false) as crm_converted,
         coalesce(lower(retention_status) in (${inList(r.status_values.retained_values)}), false) as is_retained
       from x left join dim_location l using (location)
       where lead_id is not null and created_ts is not null
@@ -485,12 +510,12 @@ export const MODELS: ModelDef[] = [
   {
     name: 'fct_memberships',
     grain: 'One row per membership instance (member × membership × start × end)',
-    description: 'Membership lifecycle: status, purchase/start/end, churn date, amount paid, usage. Basis for expiries, lapse and renewal analysis.',
+    description: 'Membership lifecycle: status, purchase/start/end, churn date, amount paid, usage. status follows the official renewal rule on the sales ledger (renewed = a qualifying purchase up to the renewal window after the end date); sheet_status is what the sheet says, kept for audit. window_closed = the renewal window has passed, so the outcome is final. Basis for expiries, lapse and renewal analysis.',
     sourceOfTruth: 'Lapsed New › Lapsed',
     raw: { x: 'raw_memberships' },
-    deps: ['dim_location'],
+    deps: ['dim_location', 'fct_sales'],
     key: 'membership_key',
-    sql: () => `
+    sql: (r) => `
       with x as (
         select p57_txt({{x:member_name}}) as client_name, p57_txt({{x:member_id}}) as member_id, p57_txt({{x:host_id}}) as host_id,
           p57_txt({{x:status}}) as status, p57_txt({{x:membersh#1}}) as membership, p57_ts({{x:purchase?}}) as purchase_ts,
@@ -500,20 +525,36 @@ export const MODELS: ModelDef[] = [
           p57_num({{x:late_can?}}) as late_cancels, p57_num({{x:no_shows?}}) as no_shows,
           p57_loc({{x:primary?}}) as primary_location, p57_num({{x:days_frozen?}}) as days_frozen, p57_num({{x:days_active?}}) as days_active,
           _row_num
-        from raw_memberships)
+        from raw_memberships),
+      ms as (
       select md5(coalesce(member_id,'') || '|' || coalesce(membership,'') || '|' || coalesce(cast(start_ts as varchar),'') || '|' || coalesce(cast(end_ts as varchar),'')) as membership_key,
         x.* exclude (_row_num, status), x.status as sheet_status,
-        -- one governed lapse rule for every tab / report: a membership that ended without renewal is in the
-        -- renewal grace period until it is ${graceDays()} or more days past its end date, and only then Lapsed
-        case when x.status in ('Lapsed', 'Renewal Grace Period')
-          then case when date_diff('day', cast(end_ts as date), current_date) >= ${graceDays()} then 'Lapsed' else 'Grace Period' end
-          else x.status end as status,
         date_diff('day', cast(end_ts as date), current_date) as days_since_end,
         cast(end_ts as date) as end_date, date_trunc('month', end_ts)::date as end_month,
         cast(start_ts as date) as start_date, coalesce(l.city, p57_host_city(host_id)) as city, primary_location as location
       from x left join dim_location l on l.location = x.primary_location
       where member_id is not null
-      qualify row_number() over (partition by membership_key order by _row_num desc) = 1`,
+      qualify row_number() over (partition by membership_key order by _row_num desc) = 1),
+      rn as (
+        -- purchases after the membership's own sale (hence +1 day) and inside the renewal window; the largest one describes the renewal
+        select ms.membership_key, min(s.payment_ts) as renewed_ts, arg_max(s.payment_ts, s.item_value) as renewal_ts,
+          arg_max(s.product, s.item_value) as renewal_product, max(s.item_value) as renewal_value, arg_max(s.sale_item_id, s.item_value) as renewal_sale_item_id
+        from ms join fct_sales s on s.member_id = ms.member_id and ${qualifyingSaleSql('s')}
+          and s.payment_ts > coalesce(ms.purchase_ts, ms.start_ts) + interval 1 day and s.payment_date <= ms.end_date + ${renewalDays()}
+        group by 1),
+      f as (
+        select ms.*, rn.* exclude (membership_key), coalesce(ms.days_since_end > ${renewalDays()}, false) as window_closed,
+          ms.end_date is not null and (rn.renewed_ts is not null
+            or (ms.end_date < date '${r.renewal.sales_history_from ?? '2024-01-01'}' and ms.sheet_status = 'Renewed')) as is_renewed
+        from ms left join rn using (membership_key))
+      select f.*,
+        -- one rule for every tab / report: renewed; else grace until the renewal window has passed; only then lapsed
+        case when sheet_status in ('Renewed', 'Lapsed', 'Renewal Grace Period', 'Active', 'New', 'Frozen') and is_renewed then 'Renewed'
+          when sheet_status in ('Renewed', 'Lapsed', 'Renewal Grace Period', 'Active', 'New') and days_since_end >= 0
+            then case when window_closed then 'Lapsed' else 'Grace Period' end
+          when sheet_status in ('Renewed', 'Lapsed', 'Renewal Grace Period') then 'Active'
+          else sheet_status end as status
+      from f`,
   },
   {
     name: 'fct_member_month',

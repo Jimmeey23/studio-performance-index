@@ -127,7 +127,7 @@ export function sectionTakeaways(id: string, kpis: Kpi[], all: Map<string, Kpi>,
     const d = decompose(K('converted_clients'), K('new_clients'), K('conversion_rate'), 'newcomer volume', 'conversion rate', P, ['The lever is top-of-funnel volume, not the sales follow-up.', 'The lever is newcomer follow-up and conversion, not lead volume.']); if (d) out.push(d);
     const nc = K('new_clients'), cr = K('conversion_rate');
     if (nc?.value && cr?.value !== null && cr?.value !== undefined && cr.chg !== null && isMaterial(cr, cr.chg))
-      out.push({ kind: cr.chg > 0 ? 'opportunity' : 'risk', text: `At ${fmtVal(nc.value, 'number')} new clients, every 1pp of trial→paid conversion is ~${Math.max(1, Math.round(nc.value * 0.01))} paying members (estimate); conversion moved ${fmtChg(cr)} this period.` });
+      out.push({ kind: cr.chg > 0 ? 'opportunity' : 'risk', text: `At ${fmtVal(nc.value, 'number')} new clients, every 1pp of new client conversion is ~${Math.max(1, Math.round(nc.value * 0.01))} paying members (estimate); conversion moved ${fmtChg(cr)} this period.` });
   }
   // structural vs seasonal reading of the key measures
   for (const k of pool.slice(0, 4)) { const t = trendRead(k, P); if (t) out.push(t); }

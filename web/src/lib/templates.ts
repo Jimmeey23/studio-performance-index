@@ -16,7 +16,7 @@ export const TEMPLATES: Template[] = [
   { category: 'Clients & retention', title: 'Cohort retention', prompt: 'Cohort retention by first-visit month for the last 12 months. Where is the biggest drop-off and which locations retain best?' },
   { category: 'Clients & retention', title: 'Renewals & at-risk members', prompt: 'Renewal rate by location for the last 6 months (both definitions) and the list of members whose renewal window is open now.' },
   { category: 'Clients & retention', title: 'Lapsed pool & win-backs', prompt: 'How big is the lapsed client pool by location and lifetime value, and how many clients did we win back each month?' },
-  { category: 'Clients & retention', title: 'Trial conversion by product', prompt: 'Trial→paid conversion by trial product and location for the last 6 months, with volumes and days to convert.' },
+  { category: 'Clients & retention', title: 'Trial conversion by product', prompt: 'New client conversion by trial product and location for the last 6 months, with volumes and days to convert.' },
   { category: 'Leads & marketing', title: 'Lead funnel by channel', prompt: 'Lead funnel by channel for the last quarter: leads, trials, conversions and rates. Where do we lose the most?' },
   { category: 'Leads & marketing', title: 'Meta ads efficiency', prompt: 'Meta ads spend, leads and cost per lead by city and campaign for the last 2 months, and how that compares to CRM lead conversion.' },
   { category: 'Leads & marketing', title: 'Associate follow-up', prompt: 'Lead associate leaderboard for the last quarter: leads handled, trials, conversions and conversion rate.' },

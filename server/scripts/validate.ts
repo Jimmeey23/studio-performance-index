@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import { runMetricsQuery } from '../src/semantic/engine.js';
 import * as A from '../src/analytics/analyses.js';
+import { leadChannelReport } from '../src/analytics/leadChannels.js';
 import { warehouse } from '../src/warehouse/db.js';
 
 const results: { group: string; name: string; pass: boolean; detail: string }[] = [];
@@ -60,7 +61,7 @@ if (fs.existsSync(expFile)) {
   await safe(G, 'memberships', async () => {
     const t = (await runMetricsQuery({ metrics: ['memberships_expiring', 'sheet_renewal_rate'], start, end })).rows[0];
     check(G, 'memberships ending', Number(t.memberships_expiring) === X.memberships_ending, `${t.memberships_expiring} vs ${X.memberships_ending}`);
-    check(G, 'sheet renewal rate', Math.abs(Number(t.sheet_renewal_rate) - X.sheet_renewal_rate) < 0.002, `${Number(t.sheet_renewal_rate).toFixed(4)} vs ${X.sheet_renewal_rate}`);
+    check(G, 'renewal rate', X.renewal_rate === null ? t.sheet_renewal_rate === null : Math.abs(Number(t.sheet_renewal_rate) - X.renewal_rate) < 0.002, `${t.sheet_renewal_rate} vs ${X.renewal_rate}`);
   });
 } else console.log(`(skipping group A — ${expFile} not found)`);
 
@@ -116,6 +117,22 @@ await safe(B, 'filters', async () => {
   check(B, 'leads with and without a location add up', blank === direct && blank + rest === all, `${blank} blank + ${rest} = ${all}`);
   const t = await runMetricsQuery({ metrics: ['revenue'], start: '2026-10-01', end: '2026-10-31', filters: [{ dimension: 'teacher', values: ['nobody'] }] });
   check(B, 'an inapplicable filter is flagged', !t.verified);
+});
+await safe(B, 'one definition of conversion and renewal', async () => {
+  const P = { start: '2026-07-01', end: '2026-10-31' };
+  const m = (await runMetricsQuery({ metrics: ['converted_clients', 'conversion_rate', 'new_clients', 'lead_conversions', 'sheet_renewal_rate', 'memberships_renewed_flag', 'teacher_conversion_rate', 'churn_rate', 'credited_renewal_rate'], ...P })).rows[0];
+  const ren = await A.renewalAnalysis({ ...P, group_by: 'none' });
+  check(B, 'renewal analysis = renewal-rate metric', Math.abs(Number(ren.totals?.renewal_rate) - Number(m.sheet_renewal_rate)) < 1e-9 && Number(ren.totals?.renewed) === Number(m.memberships_renewed_flag), `${ren.totals?.renewal_rate} vs ${m.sheet_renewal_rate}`);
+  check(B, 'renewal + churn = 100%', m.sheet_renewal_rate !== null && Math.abs(Number(m.sheet_renewal_rate) + Number(m.churn_rate) - 1) < 1e-9, `${m.sheet_renewal_rate} + ${m.churn_rate}`);
+  check(B, 'renewals by format agree with the overall rate', Math.abs(Number(m.credited_renewal_rate) - Number(m.sheet_renewal_rate)) < 1e-9, `${m.credited_renewal_rate} vs ${m.sheet_renewal_rate}`);
+  const lc = await leadChannelReport({ ...P });
+  check(B, 'lead report = lead conversions metric', lc.headline.find((k) => k.id === 'l_purch')?.value === Number(m.lead_conversions), `${lc.headline.find((k) => k.id === 'l_purch')?.value} vs ${m.lead_conversions}`);
+  const byTeacher = await runMetricsQuery({ metrics: ['teacher_new_clients'], ...P });
+  const taught = Number((await db.one(`select count(*) n from fct_new_clients where is_new_client and first_visit_teacher is not null and first_visit_ts::date between '${P.start}' and '${P.end}'`))?.n);
+  check(B, 'teacher new clients cover the new clients who have a teacher', Math.abs(Number(byTeacher.rows[0].teacher_new_clients) - taught) <= taught * 0.02, `${byTeacher.rows[0].teacher_new_clients} vs ${taught}`);
+  const early = Number((await db.one(`select count(*) n from fct_new_clients where is_converted and conversion_ts <= first_visit_ts`))?.n);
+  const late = Number((await db.one(`select count(*) n from fct_memberships where status = 'Renewed' and renewed_ts::date > end_date + 60`))?.n);
+  check(B, 'no conversion before the first visit, no renewal after 60 days', early === 0 && late === 0, `${early} / ${late}`);
 });
 await safe(B, 'future and imported excluded', async () => {
   const fut = Number((await db.one(`select count(*) n from fct_visits where session_ts > now() + interval 1 day`))?.n);

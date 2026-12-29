@@ -267,6 +267,8 @@ write('Day End Report - Part 3.xlsx', {'Sessions': pd.DataFrame(ss), 'VC': pd.Da
 
 # ---------- Part 1: New, Late Cancellations, Payroll ----------
 new_rows = []
+first_teacher = {}
+for b in sorted((b for b in bookings if b['attended']), key=lambda b: b['s']['ts']): first_teacher.setdefault(b['member']['member_id'], b['s']['teacher'])
 for c in legacy + clients:
     legacy_c = c in legacy
     fp = c.get('first_purchase')
@@ -275,7 +277,7 @@ for c in legacy + clients:
     new_rows.append({'Member Id': c['member_id'], 'First Name': c['first'], 'Last Name': c['last'], 'Email': c['email'], 'Phone Number': c['phone'],
         'First Visit Date': ts(c['first_visit'], '%Y-%m-%d %H:%M'), 'First Visit Entity Name': 'Import Visits' if legacy_c else 'Studio Barre 57', 'First Visit Type': 'session',
         'First Visit Location': '' if legacy_c else c['loc'], 'Payment Method': 'imported' if legacy_c else 'credits', 'Membership Used': '' if legacy_c else c['trial'],
-        'Home Location': c['loc'].strip(), 'Class No': '', 'Trainer Name': '', 'Is New': '' if legacy_c else 'New', 'Visits Post Trial': 0, 'Visits Post Trial Same Month': 0,
+        'Home Location': c['loc'].strip(), 'Class No': '', 'Trainer Name': '' if legacy_c else first_teacher.get(c['member_id'], ''), 'Is New': '' if legacy_c else 'New', 'Visits Post Trial': 0, 'Visits Post Trial Same Month': 0,
         'Late Cancellations Post Trial': 0, 'Memberships Bought Post Trial': fp[1] if fp else '', 'Purchase Count Post Trial': c.get('purchases', 0),
         'First Purchase Post Trial': fp[1] if fp else '', 'First Purchase Value': inr(fp[2], 0) if fp else '₹0', 'Ltv': '₹0', 'Retention Status': 'Not New' if legacy_c else ('Retained' if retained else 'Not Retained'),
         'Conversion Status': 'Not New' if legacy_c else ('Converted' if conv else 'Not Converted'), 'First Purchase Date': ts(fp[0], '%Y-%m-%d %H:%M') if fp else '',
@@ -349,10 +351,10 @@ write('pm_index.xlsx', {'Ad Daily': pd.DataFrame(ad_daily), 'Campaign Daily': pd
 lap = []
 for m in memberships:
     c = m['c']
-    status = 'Active' if m['end'] > TODAY else 'Expired'
+    status = 'Active' if m['end'] > TODAY else 'Lapsed'
     lap.append({'Member Name': f"{c['first']} {c['last']}", 'Member ID': c['member_id'], 'Member Email': c['email'], 'Member Phone': c['phone'], 'Host ID': c['host'], 'Status': status,
-        'Membership Name': m['name'], 'Sessions Included': m['credits'] or '', 'Purchase Date': ts(m['purchase']), 'Start Date': ts(m['start']), 'End Date': ts(m['end']),
-        'Churned Date': ts(m['end']) if status == 'Expired' else '', 'Amount Paid': inr(m['paid']), 'Discount Code': '', 'Discount Amount': '₹0.00', 'Original Price': inr(m['paid']),
+        'Membership Name': m['name'], 'Sessions Included': m['credits'] or '', 'Purchase Date': ts(m['purchase']), 'Start Date': ts(m['start']), 'End Date': ts(m['end'], '%d/%m/%Y %H:%M:%S'),  # day first, as in the real sheet
+        'Churned Date': ts(m['end']) if status == 'Lapsed' else '', 'Amount Paid': inr(m['paid']), 'Discount Code': '', 'Discount Amount': '₹0.00', 'Original Price': inr(m['paid']),
         'Sold By': m['seller'] or '-', 'Created By': '-', 'Most Recent Visit': '', 'First Visit': '', 'Total Sessions': m['used'], 'Sessions Attended': m['used'], 'Remaining Sessions': 0,
         'Total Cancellations': 0, 'Late Cancellations': 0, 'No Shows': 0, 'Cancellation Rate': '0%', 'Preferred Time': 'Morning', 'Primary Location': c['loc'].strip(),
         'Locations Visited': c['loc'].strip(), 'Membership Type': m['kind'], 'Days Frozen': 0, 'Membership Duration': (m['end'] - m['start']).days, 'Days Active': 0,

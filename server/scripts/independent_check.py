@@ -24,7 +24,9 @@ def num(x):
     except ValueError: return None
 
 def ts(x):
-    return pd.to_datetime(x, errors='coerce', format='mixed', dayfirst=False)
+    # the sheets mix 2026-10-05 and 05/10/2026 (always day first)
+    iso = x.astype(str).str.strip().str.replace(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})', r'\3-\2-\1', regex=True)
+    return pd.to_datetime(iso, errors='coerce', format='mixed')
 
 def month(series):
     return series.dt.to_period('M').astype(str)
@@ -51,6 +53,27 @@ res['revenue_by_location'] = {k: round(v, 2) for k, v in w.groupby('loc').v.sum(
 res['paying_clients'] = int(w['Member ID'].nunique())
 res['transactions'] = int(w['Sale Reference'].where(~w['Sale Reference'].str.strip().isin(['', '-']), w['Sale Item ID']).nunique())
 
+# Qualifying purchases (business-rules.json → qualifying_purchase): paid sales in the listed categories
+RULES = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'business-rules.json')))
+sales['full'] = sales['Payment Value (Incl VAT)'].map(num)
+cat_col = next(c for c in sales.columns if c in ('Main Category', 'Category', 'Calculated Category'))
+q = sales[sales[cat_col].str.strip().isin(RULES['qualifying_purchase']['categories']) & (sales.full > 0)].sort_values('ts')
+buys = {k: list(zip(g.ts, g['full'], g[cat_col].str.strip(), g['prod'])) for k, g in q.assign(prod=q[next(c for c in q.columns if c in ('Product', 'Clean Product', 'Product Name', 'Cleaned Product'))]).groupby('Member ID')}
+pkey = lambda x: re.sub(r'(^studio |^new studio | membership| package|[.!])', '', str(x).lower()).strip()
+
+def converted(member, visit, trial):
+    """A qualifying purchase at any time after the first visit; paying for the first class itself does not count."""
+    seen_p, seen_c = set(), set()
+    for t, _, cat, prod in buys.get(member, []):
+        first_p, first_c = pkey(prod) not in seen_p, cat not in seen_c
+        seen_p.add(pkey(prod)); seen_c.add(cat)
+        if t <= visit: continue
+        if t.date() == visit.date():
+            if trial and first_p and pkey(prod) == pkey(trial): continue
+            if not trial and first_c and cat == 'Single Classes': continue
+        return True
+    return False
+
 # 2. Visits (Checkins)
 ck = read('Day End Report - Part 4.xlsx', 'Checkins')
 ck = ck.drop_duplicates(['Member ID', 'Session ID'], keep='last')
@@ -75,7 +98,7 @@ nc = nc[nc['Conversion Status'].str.lower() != 'not new']
 nc['ts'] = ts(nc['First Visit Date'])
 nw = nc[(nc.ts >= s) & (nc.ts < e)]
 res['new_clients_by_month'] = {k: int(v) for k, v in nw.groupby(month(nw.ts)).size().items()}
-res['conversion_rate'] = round((nw['Conversion Status'].str.lower() == 'converted').mean(), 6)
+res['conversion_rate'] = round(pd.Series([converted(m.strip(), t, '' if str(p).strip() in ('', '-') else p) for m, t, p in zip(nw['Member Id'], nw.ts, nw['Membership Used'])]).mean(), 6)
 res['retention_rate'] = round((nw['Retention Status'].str.lower() == 'retained').mean(), 6)
 
 # 5. Leads
@@ -83,16 +106,15 @@ ld = read('❖ PM - Leads ❖.xlsx', '◉ Leads').drop_duplicates('ID', keep='la
 ld['ts'] = ts(ld['Created At'])
 lw = ld[(ld.ts >= s) & (ld.ts < e)]
 res['leads_by_month'] = {k: int(v) for k, v in lw.groupby(month(lw.ts)).size().items()}
-conv_col = [c for c in ld.columns if c.lower().startswith('conversion')][0]
-res['lead_conversions'] = int((lw[conv_col].str.lower() == 'converted').sum())
+res['lead_conversions'] = int(sum(any(t >= c for t, *_ in buys.get(str(m).strip(), [])) for m, c in zip(lw['Member ID'], lw.ts)))
 
-# 6. Memberships — sheet renewal status
+# 6. Memberships — renewed = a qualifying purchase up to window_after_days after the end date
 lp = read('Lapsed New.xlsx', 'Lapsed')
 lp['end'] = ts(lp['End Date'])
 lw2 = lp[(lp.end >= s) & (lp.end < e)]
 lw2 = lw2.drop_duplicates([c for c in ['Member ID', lp.columns[6], 'Start Date', 'End Date']])
 # recurring-membership scope (business-rules.json → renewal): drop zero-value and excluded names (exact, case-insensitive)
-rules = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'business-rules.json')))['renewal']
+rules = RULES['renewal']
 norm = lambda x: re.sub(r'\s+', ' ', str(x).strip().lower())
 excl = {norm(n) for n in rules.get('exclude_memberships_exact', [])}
 mcol = lp.columns[6]
@@ -100,15 +122,23 @@ paid_col = next(c for c in lp.columns if 'amount' in c.lower() or 'paid' in c.lo
 if rules.get('exclude_zero_value', True):
     lw2 = lw2[lw2[paid_col].map(lambda v: (num(v) or 0) > 0)]
 lw2 = lw2[~lw2[mcol].map(norm).isin(excl)]
-# governed lapse rule: unrenewed memberships stay in the Grace Period until grace_days+ past end, then Lapsed
-grace = int(rules.get('grace_days', 30))
+days = int(rules['window_after_days'])
 today = pd.Timestamp.now().normalize()
-unrenewed = lw2['Status'].isin(['Lapsed', 'Renewal Grace Period'])
-lw2 = lw2.assign(Status=lw2['Status'].where(~unrenewed, ((today - lw2.end.dt.normalize()).dt.days >= grace).map({True: 'Lapsed', False: 'Grace Period'})))
+pur_col = next(c for c in lp.columns if c.lower().startswith('purchase'))
+def outcome(r):
+    end, bought = r['end'].normalize(), r['_bought']
+    renewed = any(t > bought + pd.Timedelta(days=1) and t.normalize() <= end + pd.Timedelta(days=days) for t, *_ in buys.get(str(r['Member ID']).strip(), []))
+    st = r['Status']
+    if st in ('Renewed', 'Lapsed', 'Renewal Grace Period', 'Active', 'New', 'Frozen') and renewed: return 'Renewed'
+    if st in ('Renewed', 'Lapsed', 'Renewal Grace Period', 'Active', 'New') and end <= today: return 'Lapsed' if (today - end).days > days else 'Grace Period'
+    return st
+lw2 = lw2.assign(_bought=ts(lw2[pur_col]))
+lw2 = lw2.assign(Status=lw2.apply(outcome, axis=1))
+closed = (today - lw2.end.dt.normalize()).dt.days > days
 res['lapsed_memberships'] = int((lw2['Status'] == 'Lapsed').sum())
 res['grace_memberships'] = int((lw2['Status'] == 'Grace Period').sum())
-rl = lw2[lw2['Status'].isin(['Renewed', 'Lapsed'])]
-res['sheet_renewal_rate'] = round((rl['Status'] == 'Renewed').mean(), 6)
+rl = lw2[lw2['Status'].isin(['Renewed', 'Lapsed']) & closed]
+res['renewal_rate'] = round((rl['Status'] == 'Renewed').mean(), 6) if len(rl) else None
 res['memberships_ending'] = int(len(lw2))
 
 json.dump(res, open(out, 'w'), indent=1, default=float)
