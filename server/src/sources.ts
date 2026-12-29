@@ -9,6 +9,9 @@ export interface TabSpec {
   description: string;
   role: 'fact' | 'dimension' | 'reference' | 'secondary';
   chunkRows?: number;     // rows per API request for very large tabs
+  required?: string[];    // headers that must exist; if any is missing the load is refused and the last good data is kept
+  columns?: string[];     // load only these headers (keeps personal data the reports never use out of the warehouse)
+  shiftCheck?: { clicks: string; impressions: string }; // refuse ad data whose clicks exceed impressions (a shifted column layout)
 }
 
 export interface SourceSpec {
@@ -26,7 +29,9 @@ export const SOURCES: SourceSpec[] = [
     spreadsheetId: '1HbGnJk-peffUp7XoXSlsL55924E9yUt8cP_h93cdTT0',
     tabs: [
       { tab: 'Sales', table: 'sales', role: 'fact', chunkRows: 20000,
-        description: 'Momence sale-item ledger. One row per sale item (Sale Item ID). Source of truth for revenue.' },
+        required: ['Sale Item ID', 'Payment Date (IST)', 'Calculated Location', 'Member ID', 'Payment Value (Incl VAT)', 'Payment VAT', 'Payment Value (Excl VAT)',
+          'Discount Value (Excl VAT)', 'Paid In Money Credits', 'Refunded', 'Payment Status', 'Sold By', 'Sale Reference', 'Host ID', 'Product', 'Main Category', 'Product Group'],
+        description: 'Momence sale-item ledger. One row per sale item (Sale Item ID), including migrated and complimentary records that carry no payment. Source of truth for revenue.' },
       { tab: 'Memberships', table: 'products', role: 'dimension',
         description: 'Momence membership/package catalog (price, duration, credits, intro-offer flag).' },
       { tab: 'Pricing Bengaluru', table: 'pricing_blr', role: 'reference',
@@ -88,18 +93,51 @@ export const SOURCES: SourceSpec[] = [
     tabs: [
       { tab: '◉ Leads', table: 'leads', role: 'fact', chunkRows: 20000,
         description: 'One row per lead (ID): source, channel, stage, associate, centre, trial/conversion/retention status, UTM.' },
-      { tab: 'Meta_Daily_Data', table: 'meta_ads', role: 'fact',
-        description: 'Daily Meta Ads performance by campaign/platform: spend, impressions, clicks, leads, purchases.' },
       { tab: 'Tasks', table: 'tasks', role: 'secondary',
         description: 'Momence staff tasks (client check-ins/follow-ups) with assignee and completion.' },
     ],
     ignoredTabs: [
+      { tab: 'Meta_Daily_Data', reason: 'Values sit one column left of their headers (spend is under final_url, impressions under spend). Replaced by pm_index.' },
+      { tab: 'Attribution_*', reason: 'Derived attribution working tabs; pm_index is the source for ad data.' },
       { tab: 'Sales', reason: 'Older partial copy of the sales ledger — Sales - Raw is canonical (would double count revenue).' },
       { tab: 'Customer Notes', reason: 'Free-text staff notes; excluded from analytics (privacy, no metric value).' },
       { tab: 'Sheet57', reason: 'Scratch values with no headers.' },
       { tab: 'Sheet61', reason: 'Broken lookups (#REF!).' },
       { tab: 'Sheet62', reason: 'Filtered extract of Leads.' },
       { tab: 'Pivot Table *', reason: 'Derived pivots.' },
+    ],
+  },
+  {
+    key: 'pm_index',
+    name: 'pm_index',
+    spreadsheetId: '1YEG8_WxwBty33s3nJecYcb6Ob4QJszx3NtibeurcDgI',
+    tabs: [
+      { tab: 'Ad Daily', table: 'ad_daily', role: 'fact',
+        required: ['date', 'platform', 'campaign_id', 'adset_or_adgroup_id', 'ad_id', 'spend', 'impressions', 'clicks', 'link_clicks', 'platform_reported_leads'],
+        shiftCheck: { clicks: 'clicks', impressions: 'impressions' },
+        description: 'Meta and Google Ads delivery per day and ad: spend, impressions, clicks, platform-reported leads. Source of truth for ad spend.' },
+      { tab: 'Campaign Daily', table: 'ad_campaign_daily', role: 'fact',
+        required: ['date', 'platform', 'campaign_id', 'spend', 'impressions', 'clicks', 'platform_reported_leads'],
+        shiftCheck: { clicks: 'clicks', impressions: 'impressions' },
+        description: 'Delivery per day and campaign. Adds spend that has no ad-level row (e.g. Google Performance Max).' },
+      { tab: 'Campaign Performance', table: 'ad_campaigns', role: 'dimension',
+        required: ['platform', 'campaign_id', 'campaign_name', 'campaign_centre'],
+        columns: ['platform', 'campaign_id', 'campaign_name', 'campaign_centre', 'objective_or_channel_type', 'status'],
+        description: 'Campaign names, objective and the studio each campaign belongs to.' },
+      { tab: 'Ad Performance', table: 'ad_ads', role: 'dimension',
+        required: ['platform', 'ad_id', 'ad_name', 'adset_or_adgroup_name'],
+        columns: ['platform', 'campaign_id', 'adset_or_adgroup_id', 'adset_or_adgroup_name', 'ad_id', 'ad_name', 'ad_status'],
+        description: 'Ad and ad set / ad group names.' },
+      { tab: 'Leads', table: 'ad_signups', role: 'fact',
+        required: ['signup_date', 'centre', 'platform', 'is_first_signup_for_person', 'campaign_id', 'match_level'],
+        columns: ['signup_date', 'centre', 'city', 'is_first_signup_for_person', 'platform', 'channel_detail', 'match_level', 'match_confidence', 'campaign_id', 'campaign_name',
+          'adset_or_adgroup_name', 'ad_id', 'ad_name', 'sub_id', 'sub_member_id'],
+        description: 'Landing-page form submissions matched to the ad that produced them. Names, phone numbers and emails are not loaded.' },
+    ],
+    ignoredTabs: [
+      { tab: 'Ad Set & Ad Group Performance / Daily / Daily by Centre / Weekly / Centre Summary', reason: 'Roll-ups of the tabs above — would double count.' },
+      { tab: 'Match Quality / Match Rate by Week / Unmatched Leads / README / Run Log', reason: 'Diagnostics and documentation for the sheet itself.' },
+      { tab: 'Pivot Table * / PM', reason: 'Derived pivots.' },
     ],
   },
   {

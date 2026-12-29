@@ -37,7 +37,7 @@ For development with hot reload: `npm run dev` (web on :5173, API on :8787).
 **2. Google Sheets (live refresh).**
 1. In Google Cloud Console, create a project, enable the **Google Sheets API** and **Google Drive API**.
 2. Create a service account and download its JSON key to `server/config/service-account.json`.
-3. Share each of the 7 spreadsheets with the service account's email (Viewer).
+3. Share each of the 8 spreadsheets with the service account's email (Viewer).
 4. Settings › "Sync from Google Sheets" (or `npm run sync`). After that it syncs every `SYNC_INTERVAL_MINUTES`.
 
 The sync is incremental. A spreadsheet whose Drive modified-time hasn't changed is skipped. A tab whose content hash is unchanged isn't reloaded. Only models downstream of changed tabs are rebuilt. Each run logs inserted, removed and unchanged rows.
@@ -54,7 +54,8 @@ You don't need Google access to get going: Settings › "Upload .xlsx exports" (
 | Day End Report - Part 1 | New → `fct_new_clients`; Late Cancellations; Payroll → `fct_teacher_month` | New clients, trial conversion, retention, teacher stats |
 | Day End Report - Part 3 | Sessions → `fct_sessions`; VC → `fct_member_month` | Classes, capacity, fill rate, class averages |
 | Day End Report - Part 4 | Checkins → `fct_checkins` | Visits and bookings from 2024 |
-| ❖ PM - Leads ❖ | ◉ Leads → `fct_leads`; Meta_Daily_Data → `fct_ad_spend`; Tasks | Leads, funnel, channels, ad spend / CPL |
+| ❖ PM - Leads ❖ | ◉ Leads → `fct_leads`; Tasks | Leads, funnel, channels |
+| pm_index | Ad Daily, Campaign Daily, Campaign Performance, Ad Performance, Leads → `fct_ad_spend` | Meta + Google ad spend, delivery, matched ad sign-ups (from 1 Sep 2026) |
 | Lapsed New | Lapsed → `fct_memberships` | Expiries, lapse, renewal status |
 | Bookings Data 2018-2026 | Bookings → `stg_bookings` | Visit history before Checkins coverage |
 
@@ -69,7 +70,7 @@ Pivot tabs, filtered copies (30+, 60+, Consolidated Members, Recurring), the old
 
 All of this is editable in `server/config/business-rules.json` or Settings › Business rules, then "Rebuild models".
 
-- **Revenue** = cash collected (Payment Value) on succeeded, non-voided sale items, incl. GST. `net_revenue` excludes GST. Amounts paid from earlier money credits aren't counted twice. Sales revenue is kept separate from *recognised class value* (the per-visit value of credits used), and the two are never added together.
+- **Revenue** = cash collected on succeeded sale items, incl. GST: Payment Value (Incl VAT) less money credits redeemed and refunds. `net_revenue` excludes GST. Money credits count once, when bought. Migrated / complimentary records carry no payment and are kept out (`stg_sales_excluded`). Sales revenue is kept separate from *recognised class value* (the per-visit value of credits used), and the two are never added together.
 - **New clients / conversion / retention**: first-visit cohort from Part 1 › New. "Not New" legacy imports are excluded. Recent cohorts are flagged as still maturing.
 - **Renewals (strict)**: a paid membership or package ending in the period counts as renewed if the same member buys a Membership or Class Package after it started and within 30 days of it ending. Intro, trial, complimentary and staff products are excluded. The Lapsed sheet's own "Renewed/Lapsed" status counts any later purchase, so it runs higher (about 74% vs 52% for May–Oct 2026). Both are reported, labelled.
 - **Win-back** = a purchase by a client whose last attended visit was 90+ days earlier.

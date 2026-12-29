@@ -117,8 +117,8 @@ await safe(B, 'visits history has no overlap with checkins', async () => {
 });
 await safe(B, 'guarded SQL', async () => {
   let blocked = 0;
-  for (const s of ['drop table fct_sales', 'select * from raw_sales', "select * from read_csv('x')", 'select 1; select 2']) { try { await A.runSql({ sql: s }); } catch { blocked++; } }
-  check(B, 'unsafe SQL rejected', blocked === 4, `${blocked}/4 blocked`);
+  for (const s of ['drop table fct_sales', 'select * from raw_sales', "select * from read_csv('x')", 'select 1; select 2', 'select * from fct_sales, raw_sales', 'select * from (raw_sales)', "select * from fct_sales, '/etc/hosts'"]) { try { await A.runSql({ sql: s }); } catch { blocked++; } }
+  check(B, 'unsafe SQL rejected', blocked === 7, `${blocked}/7 blocked`);
 });
 await safe(B, 'unknown inputs rejected', async () => {
   let n = 0;

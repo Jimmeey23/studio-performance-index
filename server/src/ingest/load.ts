@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { Db, ident, sqlString } from '../warehouse/db.js';
 import { sanitizeHeaders } from '../util/columns.js';
 import type { TabData } from './sheets.js';
+import type { TabSpec } from '../sources.js';
 
 export async function ensureMetaTables(db: Db) {
   await db.exec(`
@@ -21,6 +22,32 @@ const csvCell = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"
 export interface LoadResult {
   rawTable: string; rows: number; changed: boolean;
   inserted: number; removed: number; unchanged: number;
+}
+
+const asNumber = (v: string | undefined) => Number(String(v ?? '').replace(/[₹,%\s]/g, '')) || 0;
+
+/**
+ * Check a tab against its contract before it replaces good data. Throws with the reason when the
+ * layout has changed, so the sync reports it and the previous load stays in use.
+ */
+export function applyContract(spec: TabSpec, data: TabData, previousRows = 0): TabData {
+  const at = new Map(data.headers.map((h, i) => [h.trim(), i]));
+  const missing = (spec.required ?? []).filter((h) => !at.has(h));
+  if (missing.length) throw new Error(`Layout of "${spec.tab}" has changed: missing column(s) ${missing.join(', ')}. Previous data kept.`);
+  if (!data.rows.length && previousRows > 0) throw new Error(`"${spec.tab}" is empty but had ${previousRows} rows before. Previous data kept.`);
+  if (spec.shiftCheck) {
+    const c = at.get(spec.shiftCheck.clicks), i = at.get(spec.shiftCheck.impressions);
+    if (c !== undefined && i !== undefined) {
+      const active = data.rows.filter((r) => asNumber(r[c]) > 0);
+      const bad = active.filter((r) => asNumber(r[c]) > asNumber(r[i])).length;
+      if (active.length >= 20 && bad / active.length > 0.05) {
+        throw new Error(`"${spec.tab}" looks shifted: clicks exceed impressions on ${bad} of ${active.length} rows. Previous data kept.`);
+      }
+    }
+  }
+  if (!spec.columns) return data;
+  const keep = spec.columns.filter((h) => at.has(h)).map((h) => at.get(h)!);
+  return { headers: keep.map((i) => data.headers[i]), rows: data.rows.map((r) => keep.map((i) => r[i] ?? '')) };
 }
 
 /**

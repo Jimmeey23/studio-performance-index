@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --import tsx --test tests/*.test.ts",
     "dev": "tsx watch src/index.ts",
     "start": "node --max-old-space-size=${NODE_HEAP_MB:-768} --import tsx src/index.ts",
     "sync": "tsx scripts/sync.ts",

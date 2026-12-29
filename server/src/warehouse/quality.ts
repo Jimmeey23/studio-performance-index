@@ -50,7 +50,6 @@ export async function runQualityChecks(db: Db): Promise<QualityRow[]> {
 
   // 2. raw rows dropped while modelling (unparseable keys/dates)
   const drops: [string, string, string][] = [
-    ['raw_sales', 'fct_sales', 'sale items excluded (see stg_sales_excluded for reasons)'],
     ['raw_checkins', 'fct_checkins', 'check-in rows without member/session/date or duplicated'],
     ['raw_sessions', 'fct_sessions', 'session rows without id/date or duplicated'],
     ['raw_leads', 'fct_leads', 'lead rows without id/date or duplicated'],
@@ -62,7 +61,12 @@ export async function runQualityChecks(db: Db): Promise<QualityRow[]> {
     const pct = a ? (a - b) / a : 0;
     push({ check_id: `dropped:${model}`, severity: pct > 0.05 ? 'warning' : 'info', area: model, value: a - b, detail: `${a - b} of ${a} raw rows (${(pct * 100).toFixed(1)}%) — ${label}.` });
   }
-  if (await has('stg_sales_excluded')) {
+  if (await has('stg_sales_excluded') && await has('raw_sales') && await has('fct_sales')) {
+    const n = async (t: string) => Number((await db.one(`select count(*) n from ${t}`))?.n);
+    const [raw, kept, excluded] = [await n('raw_sales'), await n('fct_sales'), await n('stg_sales_excluded')];
+    const dup = raw - kept - excluded;
+    push({ check_id: 'sales_rows', severity: 'info', area: 'fct_sales', value: kept, detail: `${raw} sales records = ${kept} paid items + ${excluded} without revenue (reasons below) + ${dup} duplicates removed.` });
+    if (dup > 0) push({ check_id: 'sales_duplicates', severity: 'warning', area: 'fct_sales', value: dup, detail: `${dup} rows in Sales - Raw repeat a Sale Item ID. They are removed here, but should be cleaned up in the sheet.` });
     for (const r of await db.all(`select reason, count(*) n, sum(gross_amount) amt from stg_sales_excluded group by 1 order by 2 desc`)) {
       push({ check_id: `sales_excluded:${r.reason}`, severity: 'info', area: 'fct_sales', value: Number(r.n), detail: `${r.n} sale items excluded — ${r.reason} (₹${Math.round(Number(r.amt) || 0).toLocaleString('en-IN')}).` });
     }
@@ -109,7 +113,16 @@ export async function runQualityChecks(db: Db): Promise<QualityRow[]> {
     push({ check_id: `freshness:${t}`, severity: Number(r?.lag) > 3 ? 'warning' : 'info', area: t, value: Number(r?.lag), detail: `Latest record ${r?.mx} (${r?.lag} days ago).` });
   }
 
-  // 7. imported legacy visits
+  // 7. paid ads: sign-ups without spend mean the ad platform export failed, not that the ads were free
+  if (await has('fct_ad_spend')) {
+    const gaps = await db.all(`select strftime(ad_month, '%b %Y') m, ad_network net, sum(signups) n from fct_ad_spend group by ad_month, 1, 2 having sum(signups) >= 10 and sum(spend) = 0 order by ad_month`);
+    if (gaps.length) push({ check_id: 'ads_missing_spend', severity: 'warning', area: 'fct_ad_spend', value: gaps.length,
+      detail: `No spend received for ${gaps.map((g) => `${g.net} in ${g.m} (${g.n} sign-ups)`).join(', ')}. Ad spend and cost per lead for those months are understated. Check the Run Log tab in pm_index and rerun it.` });
+    const r = await db.one(`select min(ad_date) filter (where spend > 0)::varchar a, max(ad_date) filter (where spend > 0)::varchar b, date_diff('day', max(ad_date) filter (where spend > 0), current_date) lag, sum(clicks) / nullif(sum(impressions), 0) ctr from fct_ad_spend`);
+    push({ check_id: 'freshness:fct_ad_spend', severity: Number(r?.lag) > 3 ? 'warning' : 'info', area: 'fct_ad_spend', value: Number(r?.lag), detail: `Ad spend covers ${r?.a} to ${r?.b} (${r?.lag} days ago); overall click-through rate ${(Number(r?.ctr) * 100).toFixed(1)}%.` });
+  }
+
+  // 8. imported legacy visits
   if (await has('fct_visits')) {
     const r = await db.one(`select count(*) filter (where is_imported) n, count(*) t from fct_visits`);
     push({ check_id: 'imported_visits', severity: 'info', area: 'fct_visits', value: Number(r?.n), detail: `${r?.n} imported legacy visits (placeholder date) are excluded from visit metrics by default.` });

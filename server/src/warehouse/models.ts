@@ -7,6 +7,7 @@
  * (sheet headers are sometimes long/truncated), `#n` picks the n-th prefix
  * match, a trailing `?` yields NULL when the column is absent.
  */
+import crypto from 'node:crypto';
 import { Db, sqlString } from './db.js';
 import { loadRules, graceDays, type BusinessRules } from './rules.js';
 import { log } from '../util/log.js';
@@ -43,12 +44,50 @@ export function macros(r: BusinessRules): string {
       try_strptime(trim(x), ['%d/%m/%Y %H:%M:%S', '%d/%m/%Y %H:%M', '%d-%m-%Y, %H:%M:%S', '%d-%m-%Y %H:%M:%S', '%d/%m/%Y', '%d-%m-%Y']));
     create or replace macro p57_month(x) as try_strptime('01 ' || regexp_replace(trim(x), '[\\s\\-/]+', ' ', 'g'), ['%d %b %Y', '%d %B %Y']);
     create or replace macro p57_loc(x) as case
-      when p57_txt(x) is null then null
+      when p57_txt(x) is null or lower(trim(x)) = 'not recorded' or lower(trim(x)) like 'unassigned%' then null
       ${locCases}
       else trim(x) end;
     create or replace macro p57_host_city(h) as case ${hostCity} else null end;
   `;
 }
+
+/** One typed row per record of the Sales tab (layout with "Payment Value (Incl VAT)", "Main Category", "Product Group"). */
+const SALES_BASE = `
+        select
+          p57_txt({{s:sale_item_id}}) as sale_item_id,
+          coalesce(p57_txt({{s:sale_reference}}), p57_txt({{s:payment_transaction_id?}})) as sale_id,
+          p57_txt({{s:member_id}}) as member_id,
+          coalesce(p57_txt({{s:paying_member_id?}}), p57_txt({{s:member_id}})) as paying_member_id,
+          p57_txt({{s:customer_name?}}) as customer_name,
+          lower(p57_txt({{s:customer_email?}})) as customer_email,
+          p57_ts({{s:payment_date_ist}}) as payment_ts,
+          p57_num({{s:payment_value_incl_vat}}) as item_value,
+          p57_num({{s:payment_value_excl_vat}}) as item_value_net,
+          coalesce(p57_num({{s:payment_vat}}), 0) as item_vat,
+          coalesce(p57_num({{s:paid_in_money_credits}}), 0) as money_credits_amount,
+          coalesce(p57_num({{s:refunded}}), 0) as refund_amount,
+          coalesce(p57_num({{s:discount_value_excl_vat}}), 0) as discount_net,
+          p57_txt({{s:discount_code?}}) as discount_code,
+          lower(p57_txt({{s:payment_status}})) as payment_status,
+          coalesce(p57_txt({{s:payment_method_group?}}), p57_txt({{s:payment_method}})) as payment_method,
+          p57_txt({{s:payment_method}}) as payment_method_detail,
+          p57_txt({{s:sold_by}}) as sold_by_raw,
+          p57_loc({{s:calculated_location}}) as location,
+          p57_txt({{s:city?}}) as sheet_city,
+          p57_txt({{s:host_id}}) as host_id,
+          p57_txt({{s:product}}) as product,
+          coalesce(p57_txt({{s:main_category}}), 'Uncategorised') as category,
+          p57_txt({{s:product_group}}) as product_group,
+          p57_txt({{s:class_format?}}) as class_format,
+          p57_txt({{s:purchase_stage?}}) as purchase_stage,
+          p57_txt({{s:membership_type?}}) as membership_type,
+          p57_txt({{s:payment_item?}}) as payment_item,
+          _row_num
+        from raw_sales`;
+/** What counts as revenue: identified, dated, paid and not refunded in full (₹1 tolerance for rounding). */
+const SALES_VALID = (r: BusinessRules) => `sale_item_id is not null and payment_ts is not null and item_value is not null
+        and payment_status in (${inList(r.revenue.valid_payment_statuses)})
+        and not (refund_amount > 0 and refund_amount >= item_value - 1)`;
 
 export const MODELS: ModelDef[] = [
   {
@@ -63,8 +102,8 @@ export const MODELS: ModelDef[] = [
   },
   {
     name: 'fct_sales',
-    grain: 'One row per sale item (sale_item_id)',
-    description: 'Revenue ledger. Successful, non-voided payments only. gross_amount = amount charged incl. GST; net_amount = gross − GST.',
+    grain: 'One row per paid sale item (sale_item_id)',
+    description: 'Revenue ledger. gross_amount = cash collected incl. GST: item value less money credits redeemed and any part refund. net_amount = the same excl. GST. item_value = full price charged, however it was settled. Migrated / complimentary records (no payment value) and fully refunded items are in stg_sales_excluded.',
     sourceOfTruth: 'Sales - Raw › Sales',
     raw: { s: 'raw_sales' },
     key: 'sale_item_id',
@@ -74,73 +113,51 @@ export const MODELS: ModelDef[] = [
         member_id is not null and coalesce(sale_id, sale_item_id) = first_value(coalesce(sale_id, sale_item_id))
           over (partition by member_id order by payment_ts, coalesce(sale_id, sale_item_id)) as is_first_purchase
       from (
-      with base as (
-        select
-          p57_txt({{s:sale_item_id}}) as sale_item_id,
-          p57_txt({{s:sale_id}}) as sale_id,
-          p57_txt({{s:member_id}}) as member_id,
-          coalesce(p57_txt({{s:paying_member_id}}), p57_txt({{s:member_id}})) as paying_member_id,
-          p57_txt({{s:customer_name}}) as customer_name,
-          lower(p57_txt({{s:customer_email}})) as customer_email,
-          p57_ts({{s:payment_date}}) as payment_ts,
-          p57_num({{s:payment_value}}) as gross_amount,
-          coalesce(p57_num({{s:payment_vat}}), 0) as tax_amount,
-          coalesce(p57_num({{s:paid_in_money_credits}}), 0) as money_credits_amount,
-          lower(p57_txt({{s:payment_status}})) as payment_status,
-          p57_bool({{s:sec_is_voided?}}) as is_voided,
-          p57_txt({{s:payment_method}}) as payment_method,
-          p57_txt({{s:sold_by}}) as sold_by_raw,
-          p57_loc({{s:calculated_location}}) as location,
-          p57_txt({{s:host_id}}) as host_id,
-          p57_txt({{s:cleaned_product}}) as product,
-          coalesce(p57_txt({{s:cleaned_category}}), 'Uncategorised') as category,
-          p57_txt({{s:purchase_type}}) as purchase_type,
-          p57_txt({{s:payment_source}}) as payment_source,
-          coalesce(p57_num({{s:discount_value_in_currency}}), 0) as discount_amount,
-          p57_txt({{s:discount_code}}) as discount_code,
-          coalesce(p57_num({{s:sale_item_quantity}}), 1) as quantity,
-          p57_txt({{s:sec_membership_type?}}) as membership_type,
-          p57_ts({{s:sec_membership_start_date?}}) as membership_start_ts,
-          p57_ts({{s:sec_membership_end_date?}}) as membership_end_ts,
-          p57_txt({{s:payment_item?}}) as payment_item,
-          p57_ts({{s:modified_at?}}) as modified_ts,
-          _row_num
-        from raw_sales
+      with base as (${SALES_BASE}),
+      paid as (
+        select *,
+          item_value - money_credits_amount - refund_amount as cash,
+          case when item_value = 0 then 0 else (item_value - money_credits_amount - refund_amount) / item_value end as cash_share,
+          -- the sheet states discounts excl. GST; restate them on the GST-inclusive basis revenue uses
+          case when coalesce(item_value_net, 0) = 0 then 1 else item_value / item_value_net end as gst_factor
+        from base
+        where ${SALES_VALID(r)}
       )
-      select * exclude (sold_by_raw, modified_ts, _row_num),
+      select sale_item_id, sale_id, member_id, paying_member_id, customer_name, customer_email, payment_ts,
         cast(payment_ts as date) as payment_date,
         date_trunc('month', payment_ts)::date as payment_month,
-        gross_amount - tax_amount as net_amount,
+        round(cash, 2) as gross_amount,
+        round(item_vat * cash_share, 2) as tax_amount,
+        round(cash - item_vat * cash_share, 2) as net_amount,
+        item_value, money_credits_amount, refund_amount,
+        round(discount_net * gst_factor, 2) as discount_amount, discount_net as discount_amount_excl_gst, discount_code,
+        1::double as quantity,
+        payment_status, false as is_voided, payment_method, payment_method_detail,
         coalesce(sold_by_raw, 'Online / self-serve') as sold_by,
         sold_by_raw is null as is_self_serve,
-        coalesce(l.city, p57_host_city(host_id)) as city
-      from base
+        location, coalesce(l.city, sheet_city, p57_host_city(host_id)) as city, host_id,
+        product, category, product_group, class_format, purchase_stage, membership_type, payment_item
+      from paid
       left join dim_location l using (location)
-      where sale_item_id is not null and payment_ts is not null and gross_amount is not null
-        and payment_status in (${inList(r.revenue.valid_payment_statuses)})
-        ${r.revenue.exclude_voided ? 'and not is_voided' : ''}
-      qualify row_number() over (partition by sale_item_id order by modified_ts desc nulls last, _row_num desc) = 1
+      qualify row_number() over (partition by sale_item_id order by _row_num desc) = 1
       ) dedup`,
     deps: ['dim_location'],
   },
   {
     name: 'stg_sales_excluded',
-    grain: 'One row per excluded sale item',
-    description: 'Sale items excluded from revenue (failed/refunded/voided/unparseable) — kept for audit.',
+    grain: 'One row per excluded sale record',
+    description: 'Sales sheet records kept out of revenue (migrated / complimentary, refunded, failed, unparseable) — kept for audit.',
     raw: { s: 'raw_sales' },
     sql: (r) => `
-      select p57_txt({{s:sale_item_id}}) as sale_item_id, p57_ts({{s:payment_date}}) as payment_ts,
-        p57_num({{s:payment_value}}) as gross_amount, lower(p57_txt({{s:payment_status}})) as payment_status,
-        p57_bool({{s:sec_is_voided?}}) as is_voided, p57_loc({{s:calculated_location}}) as location,
-        case when p57_txt({{s:sale_item_id}}) is null then 'missing sale item id'
-             when p57_ts({{s:payment_date}}) is null then 'unparseable payment date'
-             when p57_num({{s:payment_value}}) is null then 'unparseable payment value'
-             when lower(p57_txt({{s:payment_status}})) not in (${inList(r.revenue.valid_payment_statuses)}) then 'payment status: ' || coalesce(lower(p57_txt({{s:payment_status}})), 'blank')
-             else 'voided' end as reason
-      from raw_sales
-      where not (p57_txt({{s:sale_item_id}}) is not null and p57_ts({{s:payment_date}}) is not null and p57_num({{s:payment_value}}) is not null
-        and lower(p57_txt({{s:payment_status}})) in (${inList(r.revenue.valid_payment_statuses)})
-        ${r.revenue.exclude_voided ? `and not p57_bool({{s:sec_is_voided?}})` : ''})`,
+      with base as (${SALES_BASE})
+      select sale_item_id, payment_ts, item_value as gross_amount, refund_amount, payment_status, location, category, product_group,
+        case when item_value is null and category = 'Migrated & Complimentary' then 'migrated / complimentary record, no payment'
+             when item_value is null then 'no payment value'
+             when sale_item_id is null then 'missing sale item id'
+             when payment_ts is null then 'unparseable payment date'
+             when coalesce(payment_status, '') not in (${inList(r.revenue.valid_payment_statuses)}) then 'payment status: ' || coalesce(payment_status, 'blank')
+             else 'fully refunded' end as reason
+      from base where not coalesce((${SALES_VALID(r)}), false)`,
   },
   {
     name: 'dim_product',
@@ -390,60 +407,80 @@ export const MODELS: ModelDef[] = [
   },
   {
     name: 'fct_ad_spend',
-    grain: 'One row per date × campaign × ad set × ad × platform',
-    description: 'Paid ads daily delivery and cost (Meta and Google Ads, see ad_network). City / studio inferred from campaign naming (MUM_/BLR-, Bandra, Kemps/Kwality …). Campaigns without a studio in the name (city-wide / brand) are split across that city\'s studios by their share of CRM leads that month (allocated = true); totals are unchanged.',
-    sourceOfTruth: '❖ PM - Leads ❖ › Meta_Daily_Data',
-    raw: { x: 'raw_meta_ads' },
+    grain: 'One row per date × campaign × ad set × ad × studio, for ad delivery (row_type = delivery) and for the sign-ups those ads produced (row_type = signup, zero spend)',
+    description: 'Paid ads daily delivery, cost and matched sign-ups (Meta and Google Ads). Delivery belongs to the studio in the campaign; sign-ups belong to the studio chosen on the form. City-wide campaigns are split across that city\'s studios by their share of CRM leads that month (allocated = true); totals are unchanged. has_spend_data = false marks sign-ups in a platform-month for which the source has no spend, so they are left out of cost per sign-up.',
+    sourceOfTruth: 'pm_index › Ad Daily, Campaign Daily, Leads',
+    raw: { d: 'raw_ad_daily', c: 'raw_ad_campaign_daily', k: 'raw_ad_campaigns', a: 'raw_ad_ads', u: 'raw_ad_signups' },
     deps: ['dim_location', 'fct_leads'],
     optional: true,
-    // Accepts both the original Meta export (objective, adset_name, publisher) and the multi-platform layout
-    // (platform, campaign_type, adset_or_adgroup_name, row_key, purchase_value).
     sql: () => `
-      with x as (
-        select try_cast(p57_ts({{x:date}}) as date) as ad_date,
-          p57_txt({{x:row_key?}}) as row_key,
-          p57_txt({{x:campaign_id}}) as campaign_id, p57_txt({{x:campaign_name}}) as campaign,
-          coalesce(p57_txt({{x:objective?}}), p57_txt({{x:campaign_type?}})) as objective,
-          coalesce(p57_txt({{x:adset_or_adgroup_name?}}), p57_txt({{x:adset_name?}})) as adset, p57_txt({{x:ad_name?}}) as ad,
-          coalesce(p57_txt({{x:platform?}}), p57_txt({{x:publisher?}})) as platform,
-          coalesce(p57_num({{x:impressions}}),0) as impressions, coalesce(p57_num({{x:reach?}}),0) as reach,
-          coalesce(p57_num({{x:clicks}}),0) as clicks, coalesce(p57_num({{x:spend}}),0) as spend,
-          coalesce(p57_num({{x:leads}}),0) as ad_leads, coalesce(p57_num({{x:purchases?}}),0) as ad_purchases,
-          coalesce(p57_num({{x:purchase_v?}}),0) as ad_purchase_value,
-          _row_num
-        from raw_meta_ads where p57_ts({{x:date}}) is not null
-      )
-      , base as materialized (
-      select ad_date, date_trunc('month', ad_date)::date as ad_month, campaign_id, campaign, objective, adset, ad, platform,
-        case when platform ilike '%google%' or platform ilike '%youtube%' then 'Google Ads' else 'Meta' end as ad_network,   -- Facebook / Instagram / Messenger / Audience Network = Meta
-        impressions, reach, clicks, spend, ad_leads, ad_purchases, ad_purchase_value,
-        case when upper(campaign) like 'MUM%' then 'Mumbai' when upper(campaign) like 'BLR%' then 'Bengaluru' end as city,
-        p57_loc(case when campaign ilike '%bandra%' or campaign ilike '%supreme%' then 'Bandra' when campaign ilike '%kemps%' or campaign ilike '%kwality%' then 'Kwality'
-             when campaign ilike '%kenkere%' then 'Kenkere' when campaign ilike '%plash%' then 'Plash' when campaign ilike '%copper%' then 'Copper' end) as location
-        , _row_num as rid
-      from x
-      -- the sheet is appended by a sync job: keep one row per row_key (latest) when the key is present
-      qualify row_number() over (partition by coalesce(row_key, _row_num::varchar) order by _row_num desc) = 1
-      ),
+      with camp as (
+        select p57_txt({{k:platform}}) as pf, p57_txt({{k:campaign_id}}) as campaign_id, p57_txt({{k:campaign_name}}) as campaign,
+          p57_txt({{k:campaign_centre}}) as centre, p57_txt({{k:objective_or_channel_type?}}) as objective
+        from raw_ad_campaigns where p57_txt({{k:campaign_id}}) is not null
+        qualify row_number() over (partition by campaign_id order by _row_num) = 1),
+      ads as (
+        select p57_txt({{a:ad_id}}) as ad_id, p57_txt({{a:ad_name}}) as ad, p57_txt({{a:adset_or_adgroup_name}}) as adset
+        from raw_ad_ads where p57_txt({{a:ad_id}}) is not null
+        qualify row_number() over (partition by ad_id order by _row_num) = 1),
+      ad_day as (
+        select try_cast(p57_ts({{d:date}}) as date) as ad_date, p57_txt({{d:platform}}) as pf, p57_txt({{d:campaign_id}}) as campaign_id, p57_txt({{d:ad_id}}) as ad_id,
+          coalesce(p57_num({{d:spend}}), 0) as spend, coalesce(p57_num({{d:impressions}}), 0) as impressions, coalesce(p57_num({{d:clicks}}), 0) as clicks,
+          coalesce(p57_num({{d:link_clicks}}), 0) as link_clicks, coalesce(p57_num({{d:platform_reported_leads}}), 0) as ad_leads
+        from raw_ad_daily where p57_ts({{d:date}}) is not null
+        qualify row_number() over (partition by ad_date, pf, campaign_id, {{d:adset_or_adgroup_id}}, ad_id order by _row_num desc) = 1),
+      camp_day as (
+        select try_cast(p57_ts({{c:date}}) as date) as ad_date, p57_txt({{c:platform}}) as pf, p57_txt({{c:campaign_id}}) as campaign_id,
+          coalesce(p57_num({{c:spend}}), 0) as spend, coalesce(p57_num({{c:impressions}}), 0) as impressions, coalesce(p57_num({{c:clicks}}), 0) as clicks,
+          coalesce(p57_num({{c:platform_reported_leads}}), 0) as ad_leads
+        from raw_ad_campaign_daily where p57_ts({{c:date}}) is not null
+        qualify row_number() over (partition by ad_date, pf, campaign_id order by _row_num desc) = 1),
+      ad_day_sum as (select ad_date, pf, campaign_id, sum(spend) as spend, sum(impressions) as impressions, sum(clicks) as clicks, sum(ad_leads) as ad_leads from ad_day group by 1, 2, 3),
+      x as (
+        select ad_date, pf, campaign_id, ad_id, spend, impressions, clicks, link_clicks, ad_leads from ad_day
+        union all
+        -- campaign spend with no ad-level row (Performance Max and similar); ignores rounding differences
+        select c.ad_date, c.pf, c.campaign_id, null, c.spend - coalesce(s.spend, 0), greatest(c.impressions - coalesce(s.impressions, 0), 0),
+          greatest(c.clicks - coalesce(s.clicks, 0), 0), 0, greatest(c.ad_leads - coalesce(s.ad_leads, 0), 0)
+        from camp_day c left join ad_day_sum s on s.ad_date = c.ad_date and s.pf = c.pf and s.campaign_id = c.campaign_id
+        where c.spend - coalesce(s.spend, 0) > 1),
+      base as materialized (
+        select row_number() over () as rid, x.*, camp.campaign, camp.objective, ads.adset, ads.ad, p57_loc(camp.centre) as location,
+          case when coalesce(camp.centre, '') ilike '%mumbai%' or camp.campaign ilike 'mum%' then 'Mumbai'
+               when coalesce(camp.centre, '') ilike '%bengaluru%' or camp.campaign ilike 'blr%' or camp.campaign ilike 'bangalore%' or camp.campaign ilike 'bengaluru%' then 'Bengaluru' end as city
+        from x left join camp using (campaign_id) left join ads using (ad_id)),
       -- studios that can receive city-wide spend, and their CRM leads per month (the allocation key)
       pool as (select location, city from dim_location where location_type in ('studio', 'partner')),
       lm as (select location, created_month as m, count(*) as n from fct_leads where location in (select location from pool) group by 1, 2),
       w as (
         select b.*, p.location as to_loc, p.city as to_city, coalesce(lm.n, 0) as n
         from base b join pool p on b.city is null or p.city = b.city
-        left join lm on lm.location = p.location and lm.m = b.ad_month
-        where b.location is null
-      ),
+        left join lm on lm.location = p.location and lm.m = date_trunc('month', b.ad_date)::date
+        where b.location is null),
       t as (select *, sum(n) over (partition by rid) as tot, count(*) over (partition by rid) as cnt from w),
-      sh as (select *, case when tot > 0 then n::double / tot else 1.0::double / cnt end as share from t)
-      select ad_date, ad_month, campaign_id, campaign, objective, adset, ad, platform, ad_network,
-        impressions, reach, clicks, spend, ad_leads, ad_purchases, ad_purchase_value, city, location, false as allocated, 1.0::double as alloc_share
-      from base where location is not null
-      union all
-      select ad_date, ad_month, campaign_id, campaign, objective, adset, ad, platform, ad_network,
-        impressions * share, reach * share, clicks * share, spend * share, ad_leads * share, ad_purchases * share, ad_purchase_value * share,
-        to_city, to_loc, true, share::double
-      from sh where share > 0`,
+      sh as (select *, case when tot > 0 then n::double / tot else 1.0::double / cnt end as share from t),
+      spend_months as (select pf, date_trunc('month', ad_date)::date as m from x group by 1, 2 having sum(spend) > 0),
+      signups as (
+        select try_cast(p57_ts({{u:signup_date}}) as date) as ad_date, p57_txt({{u:platform}}) as pf, p57_txt({{u:campaign_id}}) as campaign_id, p57_txt({{u:campaign_name?}}) as campaign,
+          p57_txt({{u:adset_or_adgroup_name?}}) as adset, p57_txt({{u:ad_name?}}) as ad, p57_loc({{u:centre}}) as location,
+          count(*) as signups, count(*) filter (where p57_bool({{u:is_first_signup_for_person}})) as new_people
+        from raw_ad_signups where p57_ts({{u:signup_date}}) is not null and p57_txt({{u:platform}}) in ('Meta', 'Google')
+        group by all),
+      rows_ as (
+        select 'delivery' as row_type, ad_date, pf, campaign_id, campaign, objective, adset, ad, spend, impressions, clicks, link_clicks, ad_leads,
+          0::bigint as signups, 0::bigint as new_people, true as has_spend_data, location, false as allocated, 1.0::double as alloc_share
+        from base where location is not null
+        union all
+        select 'delivery', ad_date, pf, campaign_id, campaign, objective, adset, ad, spend * share, impressions * share, clicks * share, link_clicks * share, ad_leads * share,
+          0, 0, true, to_loc, true, share::double
+        from sh where share > 0
+        union all
+        select 'signup', g.ad_date, g.pf, g.campaign_id, g.campaign, camp.objective, g.adset, g.ad, 0, 0, 0, 0, 0, g.signups, g.new_people, sm.m is not null, g.location, false, 1.0::double
+        from signups g left join camp using (campaign_id) left join spend_months sm on sm.pf = g.pf and sm.m = date_trunc('month', g.ad_date)::date)
+      select row_type, ad_date, date_trunc('month', ad_date)::date as ad_month, campaign_id, campaign, objective, adset, ad, pf as platform,
+        case when pf = 'Google' then 'Google Ads' else pf end as ad_network,
+        impressions, clicks, link_clicks, spend, ad_leads, signups, new_people, has_spend_data, l.city, r.location, allocated, alloc_share
+      from rows_ r left join dim_location l using (location)`,
   },
   {
     name: 'fct_memberships',
@@ -562,8 +599,28 @@ async function unpivotVcSql(db: Db): Promise<string> {
 export interface BuildReport { model: string; status: 'built' | 'skipped' | 'error'; rows?: number; duplicates?: number; error?: string; ms?: number }
 
 /** Build all models (or those downstream of `changedRaw`) in dependency order. */
+/** Fingerprint of a model's definition: a code or business-rule change must rebuild it even when the sheets have not moved. */
+const defHash = (m: ModelDef, rules: BusinessRules) => crypto.createHash('md5').update(macros(rules) + m.sql(rules)).digest('hex');
+
+/** Models whose stored table is out of date: definition changed, or the last build failed. */
+export async function outdatedModels(db: Db): Promise<string[]> {
+  if (!(await db.tableExists('_model_def'))) return MODELS.map((m) => m.name);
+  const rules = loadRules();
+  const have = new Map((await db.all<{ model: string; hash: string }>(`select model, hash from _model_def`)).map((r) => [r.model, r.hash]));
+  const out: string[] = [];
+  for (const m of MODELS) {
+    if (have.get(m.name) === defHash(m, rules)) continue;
+    let ready = true; // a model whose sheet was never loaded cannot be rebuilt yet
+    for (const t of Object.values(m.raw)) if (!(await db.tableExists(t))) ready = false;
+    if (ready) out.push(m.name);
+  }
+  return out;
+}
+
 export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<BuildReport[]> {
   const rules = loadRules();
+  const outdated = new Set(await outdatedModels(db));
+  await db.exec(`create table if not exists _model_def(model varchar primary key, hash varchar)`);
   await db.exec(macros(rules));
   const reports: BuildReport[] = [];
   const rebuilt = new Set<string>();
@@ -588,7 +645,7 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
       if (!m.optional) log.warn({ model: m.name, absentDeps }, 'model skipped');
       continue;
     }
-    const upstreamChanged = !changedRaw || rawTables.some((t) => changedRaw.has(t)) || (m.deps ?? []).some((d) => rebuilt.has(d))
+    const upstreamChanged = !changedRaw || outdated.has(m.name) || rawTables.some((t) => changedRaw.has(t)) || (m.deps ?? []).some((d) => rebuilt.has(d))
       || !(await db.tableExists(m.name)) || m.name === 'dim_location';
     if (!upstreamChanged) { reports.push({ model: m.name, status: 'skipped', error: 'unchanged' }); continue; }
     try {
@@ -600,8 +657,10 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
       let duplicates = 0;
       if (m.key) duplicates = Number((await db.one(`select count(*) - count(distinct ${m.key}) n from ${m.name}`))?.n ?? 0);
       rebuilt.add(m.name);
+      await db.exec(`insert or replace into _model_def values (${sqlString(m.name)}, ${sqlString(defHash(m, rules))})`);
       reports.push({ model: m.name, status: 'built', rows, duplicates, ms: Date.now() - t0 });
     } catch (e) {
+      await db.exec(`delete from _model_def where model = ${sqlString(m.name)}`); // try again on the next sync
       reports.push({ model: m.name, status: 'error', error: (e as Error).message });
       log.error({ model: m.name, err: (e as Error).message }, 'model build failed');
     }

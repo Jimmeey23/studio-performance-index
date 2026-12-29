@@ -124,9 +124,10 @@ export const getReview = (id: string) => cache.get(id);
  *  platforms' own lead counts, which do not match the CRM, so it read as a contradiction next to 'Leads'). */
 function crmCpl(ks: Kpi[]): Kpi[] {
   const sp = ks.find((k) => k.id === 'ad_spend'), ld = ks.find((k) => k.id === 'leads'); if (!sp || !ld) return [];
-  const div = (a: number | null, b: number | null) => (a === null || b === null || !b ? null : a / b);
+  const div = (a: number | null, b: number | null) => (!a || b === null || !b ? null : a / b); // no spend on record means no ad data, not a free lead
   const rel = (a: number | null, b: number | null) => (a === null || b === null || !b ? null : a / b - 1);
-  const value = div(sp.value, ld.value), prev = div(sp.prev, ld.prev), ly = div(sp.ly, ld.ly), ytd = div(sp.ytd, ld.ytd);
+  const value = div(sp.value, ld.value), prev = div(sp.prev, ld.prev), ly = div(sp.ly, ld.ly);
+  const ytd: number | null = null; // ad data starts part-way through the year, so a year-to-date ratio would mix unequal periods
   return [{ id: 'cost_per_crm_lead', label: 'Cost per lead (CRM)', format: 'currency', higherIsBetter: false, additive: false,
     description: 'Paid ad spend (Meta + Google, incl. a lead-share of city-wide campaigns) ÷ CRM leads in the period.',
     value, prev, chg: rel(value, prev), ly, chgLy: rel(value, ly), ytd, chgYtd: rel(value, ytd),

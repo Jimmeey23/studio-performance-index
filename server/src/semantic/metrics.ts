@@ -44,7 +44,8 @@ export const DIMENSIONS: Record<string, { label: string; description: string }> 
   frequency_band: { label: 'Frequency band', description: 'Classes per active month' },
   location: { label: 'Location', description: 'Canonical studio / partner / pop-up location' },
   city: { label: 'City', description: 'Mumbai or Bengaluru (from location, else Momence host)' },
-  category: { label: 'Category', description: 'Cleaned product category (Memberships, Class Packages, …)' },
+  category: { label: 'Category', description: 'Main Category from the sales sheet (Memberships, Class Packages, Single Classes, Intro Offers, Private Training, Retail, Studio Hire, Credits & Other); for visits, the category of the product used' },
+  product_group: { label: 'Product group', description: 'Product Group from the sales sheet, one level below category (Monthly, Annual, Class Package, Walk-In Class, Food & Drink, …)' },
   product: { label: 'Product', description: 'Cleaned product / membership name' },
   sold_by: { label: 'Sold by', description: 'Associate who made the sale ("Online / self-serve" when blank)' },
   payment_method: { label: 'Payment method', description: 'How the client paid' },
@@ -62,6 +63,14 @@ export const DIMENSIONS: Record<string, { label: string; description: string }> 
   status: { label: 'Status', description: 'Record status (lead status / membership status)' },
   membership: { label: 'Membership', description: 'Membership / package name' },
   campaign: { label: 'Campaign', description: 'Ad campaign name' },
+  discounted: { label: 'Discounted or full price', description: 'Whether the sale item was discounted' },
+  usage_band: { label: 'Usage band', description: 'Classes used on the membership' },
+  last_visit_gap: { label: 'Last visit before end', description: 'Days between the last visit and the membership end date' },
+  term_length: { label: 'Term length', description: 'Length of the membership' },
+  ad_network: { label: 'Ad network', description: 'Meta or Google Ads' },
+  spend_attribution: { label: 'Spend attribution', description: 'Direct (studio campaign) or shared (city-wide campaign, split by lead share)' },
+  adset: { label: 'Ad set / ad group', description: 'Meta ad set or Google ad group' },
+  ad: { label: 'Ad', description: 'Individual ad' },
   platform: { label: 'Platform', description: 'Ad platform (Facebook, Instagram …)' },
   trial_product: { label: 'Trial product', description: 'Product used for the first visit' },
   visit_type: { label: 'Visit type', description: 'Momence first-visit label (New - Trial Class, New - Paid First Visit, …)' },
@@ -91,18 +100,17 @@ const PRIME = (ts: string) => `case when (hour(${ts}) >= 6 and hour(${ts}) < 10)
 /** Barre vs powerCycle vs Strength Lab, from a class-name column. */
 export const FORMAT = (c: string) => `case when ${c} is null or trim(${c}) = '' then null when lower(${c}) similar to '.*(power ?cycle|cycle).*' then 'powerCycle' when lower(${c}) like '%strength%' then 'Strength Lab' when lower(${c}) similar to '.*(hosted|unknown|nutrition|event|workshop).*' then 'Other' else 'Barre' end`;
 const SLOT = (ts: string) => `strftime(${ts}, '%a %H:%M')`;
-const PRODUCT_FAMILY = `case when lower(coalesce(product,'')) similar to '.*(newcomer|intro|2 for 1|trial).*' then 'Newcomer offers'
-  when category = 'Privates' then 'Privates' when category = 'Retail' then 'Retail' when category in ('Money Credits', 'Gift Cards') then 'Credits & gift cards'
-  when lower(coalesce(product,'')) similar to '.*(unlimited|annual|month|week).*' then 'Unlimited / time-based'
-  when lower(coalesce(product,'')) similar to '.*(package|pack|class x|[0-9]+ class).*' then 'Class packs'
-  when lower(coalesce(product,'')) similar to '.*(single|session).*' then 'Single class' else 'Other' end`;
+/** Rolls the sheet's Main Category / Product Group up to the families used in reports. */
+const PRODUCT_FAMILY = `case when category = 'Intro Offers' then 'Newcomer offers' when category = 'Private Training' then 'Privates' when category = 'Retail' then 'Retail'
+  when product_group in ('Money Credit', 'Gift Card') then 'Credits & gift cards' when category = 'Memberships' then 'Unlimited / time-based'
+  when category = 'Class Packages' then 'Class packs' when category = 'Single Classes' then 'Single class' else 'Other' end`;
 
 export const MODELS: SemanticModel[] = [
   {
     id: 'sales', table: 'fct_sales', label: 'Sales', timeColumn: 'payment_ts', timeLabel: 'payment date',
     source: 'Sales - Raw › Sales',
     dims: {
-      location: 'location', city: 'city', category: 'category', product: 'product', sold_by: 'sold_by',
+      location: 'location', city: 'city', category: 'category', product_group: 'product_group', product: 'product', sold_by: 'sold_by',
       payment_method: 'payment_method', discount_code: 'discount_code', membership: 'product',
       day_of_week: 'dayname(payment_ts)', client: 'member_id', weekpart: WEEKPART('payment_ts'), hour: HOUR('payment_ts'),
       product_family: PRODUCT_FAMILY, seller_type: `case when is_self_serve then 'Online / self-serve' else 'Staff' end`,
@@ -207,11 +215,11 @@ export const MODELS: SemanticModel[] = [
   },
   {
     id: 'ads', table: 'fct_ad_spend', label: 'Paid ads', timeColumn: 'ad_date', timeLabel: 'ad delivery date',
-    source: '❖ PM - Leads ❖ › Meta_Daily_Data',
-    dims: { city: 'city', location: 'location', campaign: 'campaign', platform: 'platform', ad_network: 'ad_network', spend_attribution: "case when allocated then 'Shared (city-wide, split by lead share)' else 'Direct (studio campaign)' end", weekpart: WEEKPART('ad_date'), day_of_week: 'dayname(ad_date)' },
+    source: 'pm_index › Ad Daily, Campaign Daily, Leads',
+    dims: { city: 'city', location: 'location', campaign: 'campaign', platform: 'platform', ad_network: 'ad_network', adset: 'adset', ad: 'ad', spend_attribution: "case when allocated then 'Shared (city-wide, split by lead share)' else 'Direct (studio campaign)' end", weekpart: WEEKPART('ad_date'), day_of_week: 'dayname(ad_date)' },
     drill: { order: 'ad_date desc', columns: [
       ['ad_date::varchar', 'ad_date', 'Date'], ['ad_network', 'ad_network', 'Network'], ['case when allocated then round(alloc_share * 100, 1)::varchar || \'% share\' else \'direct\' end', 'attribution', 'Attribution'], ['campaign', 'campaign', 'Campaign'], ['platform', 'platform', 'Platform'], ['city', 'city', 'City'],
-      ['spend', 'spend', 'Spend'], ['impressions', 'impressions', 'Impressions'], ['clicks', 'clicks', 'Clicks'], ['ad_leads', 'ad_leads', 'Leads'],
+      ['spend', 'spend', 'Spend'], ['impressions', 'impressions', 'Impressions'], ['clicks', 'clicks', 'Clicks'], ['ad_leads', 'ad_leads', 'Platform leads'], ['signups', 'signups', 'Sign-ups'],
       ['round(spend / nullif(ad_leads, 0), 2)', 'cpl', 'CPL'],
     ] },
   },
@@ -294,18 +302,20 @@ export const MODELS: SemanticModel[] = [
 
 const m = (x: Metric) => x;
 
+const AD_COVERAGE = 'Ad data comes from pm_index, which starts on 1 September 2026; earlier months have no ad data. Check Data health for platform-months with missing spend.';
+
 export const METRICS: Metric[] = [
   // ── Sales ────────────────────────────────────────────────────────────────
   m({ id: 'revenue', label: 'Revenue (gross)', model: 'sales', sql: 'sum(gross_amount)', format: 'currency', additive: true, higherIsBetter: true,
-    description: 'Cash collected (Payment Value) on successful, non-voided sale items, including GST. Amounts settled with previously bought money credits are not counted again.' }),
+    description: 'Cash collected on successful sale items, including GST: Payment Value (Incl VAT) less money credits redeemed and refunds. Credits count once, when they are bought.' }),
   m({ id: 'net_revenue', label: 'Revenue (net of GST)', model: 'sales', sql: 'sum(net_amount)', format: 'currency', additive: true, higherIsBetter: true,
-    description: 'Gross revenue minus GST (Payment VAT).' }),
+    description: 'Gross revenue minus the GST on it.' }),
   m({ id: 'gst', label: 'GST collected', model: 'sales', sql: 'sum(tax_amount)', format: 'currency', additive: true,
-    description: 'Sum of Payment VAT on valid sale items.' }),
+    description: 'GST on the cash collected.' }),
   m({ id: 'transactions', label: 'Transactions', model: 'sales', sql: 'count(distinct coalesce(sale_id, sale_item_id))', format: 'number', higherIsBetter: true,
     description: 'Distinct sales (a sale can contain several items; items without a sale id count as their own sale).' }),
   m({ id: 'units_sold', label: 'Units sold', model: 'sales', sql: 'sum(quantity)', format: 'number', additive: true, higherIsBetter: true,
-    description: 'Sale item quantity.' }),
+    description: 'Sale items sold (the sales sheet has one row per item and no quantity).' }),
   m({ id: 'paying_clients', label: 'Paying clients', model: 'sales', sql: 'count(distinct member_id)', format: 'number', higherIsBetter: true,
     description: 'Distinct clients with at least one valid purchase.' }),
   m({ id: 'atv', label: 'Avg transaction value', model: 'sales', sql: 'sum(gross_amount) / nullif(count(distinct coalesce(sale_id, sale_item_id)), 0)', format: 'currency', higherIsBetter: true,
@@ -313,7 +323,7 @@ export const METRICS: Metric[] = [
   m({ id: 'revenue_per_client', label: 'Revenue per paying client', model: 'sales', sql: 'sum(gross_amount) / nullif(count(distinct member_id), 0)', format: 'currency', higherIsBetter: true,
     description: 'Gross revenue ÷ distinct paying clients.' }),
   m({ id: 'discount_amount', label: 'Discount value', model: 'sales', sql: 'sum(discount_amount)', format: 'currency', additive: true, higherIsBetter: false,
-    description: 'Sum of discount value on valid sale items.' }),
+    description: 'Discounts given on valid sale items, incl. GST so they compare with gross revenue (the sheet states them excl. GST).' }),
   m({ id: 'discount_rate', label: 'Discount %', model: 'sales', sql: 'sum(discount_amount) / nullif(sum(gross_amount) + sum(discount_amount), 0)', format: 'percent', higherIsBetter: false,
     description: 'Discounts ÷ (gross revenue + discounts), i.e. share of list value given away.' }),
   m({ id: 'list_value', label: 'List value (before discount)', model: 'sales', sql: 'sum(gross_amount) + sum(coalesce(discount_amount, 0))', format: 'currency', additive: true, higherIsBetter: true,
@@ -435,7 +445,7 @@ export const METRICS: Metric[] = [
 
   // ── Ads ──────────────────────────────────────────────────────────────────
   m({ id: 'ad_spend', label: 'Paid ad spend', model: 'ads', sql: 'sum(spend)', format: 'currency', additive: true,
-    description: 'Paid ads spend across Meta and Google Ads (split with meta_spend / google_ads_spend or by ad network).' }),
+    description: 'Paid ads spend across Meta and Google Ads (split with meta_spend / google_ads_spend or by ad network).', caveat: AD_COVERAGE }),
   m({ id: 'meta_spend', label: 'Meta ad spend', model: 'ads', sql: "sum(spend) filter (where ad_network = 'Meta')", format: 'currency', additive: true,
     description: 'Meta (Facebook / Instagram) Ads spend.' }),
   m({ id: 'google_ads_spend', label: 'Google Ads spend', model: 'ads', sql: "sum(spend) filter (where ad_network = 'Google Ads')", format: 'currency', additive: true,
@@ -450,8 +460,12 @@ export const METRICS: Metric[] = [
     description: 'Ad impressions.' }),
   m({ id: 'ctr', label: 'Click-through rate', model: 'ads', sql: 'sum(clicks) / nullif(sum(impressions), 0)', format: 'percent', higherIsBetter: true,
     description: 'Clicks ÷ impressions.' }),
-  m({ id: 'ad_roas', label: 'ROAS (platform-reported)', model: 'ads', sql: 'sum(ad_purchase_value) / nullif(sum(spend), 0)', format: 'decimal', higherIsBetter: true,
-    description: 'Platform-attributed purchase value ÷ spend.', caveat: 'Platform-attributed; not reconciled with the sales ledger.' }),
+  m({ id: 'ad_signups', label: 'Ad sign-ups', model: 'ads', sql: 'sum(signups)', format: 'number', additive: true, higherIsBetter: true,
+    description: 'Landing-page form submissions matched to Meta or Google Ads, by the studio chosen on the form.', caveat: AD_COVERAGE }),
+  m({ id: 'ad_new_people', label: 'New people from ads', model: 'ads', sql: 'sum(new_people)', format: 'number', additive: true, higherIsBetter: true,
+    description: 'Ad sign-ups that are the person\'s first ever submission.', caveat: AD_COVERAGE }),
+  m({ id: 'cost_per_signup', label: 'Cost per ad sign-up', model: 'ads', sql: 'sum(spend) / nullif(sum(signups) filter (where has_spend_data), 0)', format: 'currency', higherIsBetter: false,
+    description: 'Paid ad spend ÷ matched ad sign-ups. Sign-ups from a platform and month with no spend data are left out.', caveat: AD_COVERAGE }),
 
   // ── Memberships ──────────────────────────────────────────────────────────
   m({ id: 'memberships_expiring', label: 'Memberships ending', model: 'memberships', sql: 'count(*)', format: 'number', additive: true,

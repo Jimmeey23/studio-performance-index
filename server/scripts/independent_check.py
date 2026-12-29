@@ -39,16 +39,17 @@ res = {'period': [START, END]}
 
 # 1. Revenue
 sales = read('Sales - Raw.xlsx', 'Sales')
-sales = sales[(sales['Payment Status'].str.lower() == 'succeeded') & (sales['Sec. Is Voided'].str.upper() != 'TRUE')]
+sales = sales[(sales['Payment Status'].str.lower() == 'succeeded') & (sales['Payment Value (Incl VAT)'].str.strip() != '')]
+sales = sales[~((sales['Refunded'].map(num) > 0) & (sales['Refunded'].map(num) >= sales['Payment Value (Incl VAT)'].map(num) - 1))]
 sales = sales.drop_duplicates('Sale Item ID', keep='last')
-sales['ts'] = ts(sales['Payment Date']); sales['v'] = sales['Payment Value'].map(num)
+sales['ts'] = ts(sales['Payment Date (IST)']); sales['v'] = sales['Payment Value (Incl VAT)'].map(num) - sales['Paid In Money Credits'].map(num) - sales['Refunded'].map(num)
 w = sales[(sales.ts >= s) & (sales.ts < e)].copy()
 res['revenue_total'] = round(w.v.sum(), 2)
 res['revenue_by_month'] = {k: round(v, 2) for k, v in w.groupby(month(w.ts)).v.sum().items()}
 w['loc'] = w['Calculated Location'].map(loc)
 res['revenue_by_location'] = {k: round(v, 2) for k, v in w.groupby('loc').v.sum().items() if k != 'other'}
 res['paying_clients'] = int(w['Member ID'].nunique())
-res['transactions'] = int(w['Sale ID'].where(~w['Sale ID'].str.strip().isin(['', '-']), w['Sale Item ID']).nunique())
+res['transactions'] = int(w['Sale Reference'].where(~w['Sale Reference'].str.strip().isin(['', '-']), w['Sale Item ID']).nunique())
 
 # 2. Visits (Checkins)
 ck = read('Day End Report - Part 4.xlsx', 'Checkins')

@@ -51,8 +51,8 @@ async function loadLeads(start: string, end: string, locations: string[]): Promi
       from fct_leads where created_ts::date between ${sqlString(start)} and ${sqlString(end)}${lf}),
     p as (
       select distinct l.lead_id from l join fct_sales s on s.member_id = l.member_id and s.payment_ts >= l.created_ts
-      where l.member_id is not null and not coalesce(s.is_voided, false) and coalesce(s.gross_amount, 0) > 0
-        and coalesce(s.category, '') not in ('Retail', 'Money Credits', 'Gift Cards')
+      where l.member_id is not null and not coalesce(s.is_voided, false) and coalesce(s.item_value, 0) > 0
+        and coalesce(s.category, '') <> 'Retail' and coalesce(s.product_group, '') not in ('Money Credit', 'Gift Card', 'Tip', 'Test')
         and not regexp_matches(lower(coalesce(s.product, '')), '(2 for 1|credit|intro pack|^test$)'))
     select l.* exclude (member_id, created_ts), p.lead_id is not null as purch from l left join p using (lead_id)`);
   return rows.map((r) => ({ id: String(r.lead_id), month: String(r.month), studio: String(r.studio), source: String(r.source), channel: String(r.channel), trial: !!r.trial, purch: !!r.purch, conv: !!r.conv, ret: !!r.ret, ltv: Number(r.ltv) || 0, qual: !!r.qual, disq: !!r.disq, unresp: !!r.unresp }));

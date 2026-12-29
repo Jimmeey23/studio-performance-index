@@ -1,3 +1,4 @@
+import { assertSafeSql } from './sqlGuard.js';
 import crypto from 'node:crypto';
 import { warehouse, sqlString } from '../warehouse/db.js';
 import { loadRules, membershipScopeSql, membershipScopeLabel } from '../warehouse/rules.js';
@@ -474,13 +475,7 @@ export async function runSql(input: { sql: string; purpose?: string; author?: 'a
   const bare = s.replace(/'(?:[^']|'')*'/g, "''"); // ignore words inside string literals ('Pop-up', 'All Bengaluru', …)
   const hit = bare.match(FORBIDDEN);
   if (hit) throw new QueryError(`Query uses a forbidden keyword or function: ${hit[0]}`);
-  // DuckDB can scan files directly: FROM 'file.csv', FROM "x", JOIN read_csv(...). Only named models are allowed.
-  if (/\b(?:from|join)\s+['"]/i.test(s)) throw new QueryError('Tables must be referenced by name (fct_*, dim_*, stg_*), not by file path or quoted name.');
-  const tables = [...bare.matchAll(/\b(?:from|join)\s+([a-z_][a-z0-9_.]*)/gi)].map((x) => x[1].toLowerCase());
-  if (tables.some((x) => x.includes('.'))) throw new QueryError('Schema-qualified names are not allowed; use the model name (e.g. fct_sales).');
-  const ctes = new Set([...s.matchAll(/\b([a-z_][a-z0-9_]*)\s+as\s*\(/gi)].map((x) => x[1].toLowerCase()));
-  const bad = tables.filter((x) => !/^(fct_|dim_|stg_)/.test(x) && !ctes.has(x));
-  if (bad.length) throw new QueryError(`Only curated models (fct_*, dim_*, stg_*) can be queried. Not allowed: ${bad.join(', ')}`);
+  const { tables } = await assertSafeSql(db, s);
   const facts = [...new Set(tables.filter((x) => x.startsWith('fct_')))];
   const checks: Check[] = [];
   if (facts.length > 1 && !/group\s+by/i.test(s)) checks.push({ name: 'fan_out', passed: false, detail: `Joins ${facts.join(' + ')} without aggregation — row-level joins between fact tables can double count. Aggregate each table first.` });
@@ -491,7 +486,7 @@ export async function runSql(input: { sql: string; purpose?: string; author?: 'a
   return {
     id: rid(), kind: 'sql', title: input.purpose ?? 'Custom query',
     columns: cols.map((c) => ({ key: c, label: c, kind: numeric(c) ? 'metric' : 'dimension', format: numeric(c) ? 'number' : 'text' })),
-    rows, sql: [s], sources: [...new Set(tables.filter((x) => !ctes.has(x)))], definitions: [],
+    rows, sql: [s], sources: tables, definitions: [],
     notes: [`${who} against the curated models — check the logic in "How this was calculated".`, ...(rows.length === 1000 ? ['Result capped at 1,000 rows.'] : [])],
     checks, verified: checks.every((c) => c.passed), rowCount: rows.length,
   };

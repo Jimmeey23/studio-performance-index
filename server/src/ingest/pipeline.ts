@@ -5,8 +5,8 @@ import { warehouse, sqlString } from '../warehouse/db.js';
 import { SOURCES } from '../sources.js';
 import { fetchTab, driveModifiedTime, type TabData } from './sheets.js';
 import { parseWorkbook } from './xlsx.js';
-import { ensureMetaTables, loadRawTab, type LoadResult } from './load.js';
-import { buildModels, type BuildReport } from '../warehouse/models.js';
+import { applyContract, ensureMetaTables, loadRawTab, type LoadResult } from './load.js';
+import { buildModels, outdatedModels, type BuildReport } from '../warehouse/models.js';
 import { buildDictionary, runQualityChecks } from '../warehouse/quality.js';
 import { log } from '../util/log.js';
 
@@ -40,12 +40,12 @@ export function syncFromGoogle(opts: { force?: boolean } = {}): Promise<SyncRepo
       for (const tab of src.tabs) {
         const rawTable = `raw_${tab.table}`;
         try {
-          const prev = await db.one<{ drive_modified: string }>(`select drive_modified from _tab_state where raw_table = ?`, [rawTable]);
+          const prev = await db.one<{ drive_modified: string; row_count: number }>(`select drive_modified, row_count from _tab_state where raw_table = ?`, [rawTable]);
           if (!opts.force && modified && prev?.drive_modified === modified && (await db.tableExists(rawTable))) {
             report.tabs.push({ source: src.name, tab: tab.tab, rawTable, rows: 0, changed: false, inserted: 0, removed: 0, unchanged: 0, skippedReason: 'spreadsheet unchanged since last sync' });
             continue;
           }
-          const data = await fetchTab(src, tab);
+          const data = applyContract(tab, await fetchTab(src, tab), Number(prev?.row_count ?? 0));
           const r = await loadRawTab(db, tab.table, data, { sourceKey: src.key, sourceName: src.name, tab: tab.tab, driveModified: modified });
           if (r.changed) changed.add(rawTable);
           else await db.exec(`update _tab_state set drive_modified = ${modified ? sqlString(modified) : 'null'} where raw_table = ${sqlString(rawTable)}`);
@@ -76,7 +76,7 @@ export async function syncFromFiles(files: { name: string; buffer: Buffer }[]): 
       for (const spec of source.tabs) {
         const data: TabData | undefined = tabs.get(spec.tab);
         if (!data) { report.tabs.push({ source: source.name, tab: spec.tab, rawTable: `raw_${spec.table}`, rows: 0, changed: false, inserted: 0, removed: 0, unchanged: 0, error: `tab missing in ${f.name}` }); report.status = 'partial'; continue; }
-        const r = await loadRawTab(db, spec.table, data, { sourceKey: source.key, sourceName: source.name, tab: spec.tab, driveModified: null });
+        const r = await loadRawTab(db, spec.table, applyContract(spec, data), { sourceKey: source.key, sourceName: source.name, tab: spec.tab, driveModified: null });
         if (r.changed) changed.add(r.rawTable);
         report.tabs.push({ source: source.name, tab: spec.tab, ...r });
       }
@@ -105,7 +105,7 @@ export async function rebuildOnly(): Promise<SyncReport> {
 
 async function finish(report: SyncReport, changed: Set<string>, force = false) {
   const db = await warehouse();
-  const anyChange = changed.size > 0 || force || !(await db.tableExists('fct_sales'));
+  const anyChange = changed.size > 0 || force || !(await db.tableExists('fct_sales')) || (await outdatedModels(db)).length > 0;
   if (anyChange) {
     report.models = await buildModels(db, force ? undefined : changed);
     if (report.models.some((m) => m.status === 'error')) report.status = 'partial';

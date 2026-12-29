@@ -108,6 +108,9 @@ for s in sessions:
 sales, memberships, bookings = [], [], []
 sale_item = 200000000; sale_id = 300000000
 
+FIXTURE_CATEGORY = {'Memberships': ('Memberships', 'Monthly'), 'Class Packages': ('Class Packages', 'Class Package'), 'Sessions/Single Classes': ('Single Classes', 'Single Class'),
+                    'Privates': ('Private Training', 'Single Private'), 'Retail': ('Retail', 'Food & Drink')}
+
 def add_sale(c, when, prod, seller):
     global sale_item, sale_id
     sale_item += 1; sale_id += 1
@@ -118,20 +121,16 @@ def add_sale(c, when, prod, seller):
     status = 'succeeded' if random.random() > 0.015 else random.choice(['failed', 'refunded'])
     voided = random.random() < 0.004
     loc = c['loc']
+    main, group = FIXTURE_CATEGORY.get(cat, ('Studio Hire, Credits & Other', 'Studio Hire & Events'))
+    refunded = paid if voided else 0
     sales.append({
-        'Member ID': c['member_id'], 'Customer Name': f"{c['first']} {c['last']}", 'Customer Email': c['email'], 'Paying Member ID': c['member_id'],
-        'Sale Item ID': str(sale_item), 'Payment Date': ts(when), 'Payment Value': f"{paid:,.2f}", 'Paid In Money Credits': '0.00', 'Payment VAT': f"{vat:,.2f}",
-        'Payment Status': status, 'Payment Method': random.choice(['stripe', 'custom', 'cash', 'POS Machine']), 'Payment Transaction ID': str(sale_id + 7),
-        'Stripe Token': 'custom', 'Sold By': seller or '-', 'Sale Reference': str(sale_id), 'Calculated Location': loc.strip(), 'Cleaned Product': name,
-        'Cleaned Category': cat, 'Host Id': c['host'], 'Purchase Type': 'membership', 'Payment Source': 'pos', 'Paid In Event Credits': '0.00',
-        'Price Excluding VAT In Currency': f"{paid - vat:,.2f}", 'Discount Value In Currency': f"{disc:,.2f}", 'Discount Code': 'SHQ20OF' if disc else '-',
-        'Created At': ts(when), 'Modified At': ts(when), 'Sale ID': str(sale_id), 'Sale Total Discount Value': f"{disc:,.2f}", 'Sale Item Quantity': '1.00',
-        'Sale Item Unit Price Including VAT': f"{paid:,.2f}", 'Sale Item Unit Price Excluding VAT': f"{paid - vat:,.2f}", 'Sale Item Unit VAT Amount': f"{vat:,.2f}",
-        'Sale Item Unit Discount Value': f"{disc:,.2f}", 'Sec. Is Voided': 'TRUE' if voided else 'FALSE', 'Sec. Membership ID': str(sale_item + 5),
-        'Sec. Membership Start Date': ts(when), 'Sec. Membership End Date': ts(when + timedelta(days=days)), 'Sec. Membership Total Classes': str(credits or '-'),
-        'Sec. Membership Classes Left': '-', 'Sec. Membership Total Money': '-', 'Sec. Membership Money Left': '-', 'Sec. Membership Type': kind,
-        'Sec. Membership Is Freezed': 'FALSE', 'Sec. Membership Used Session Credits': '0.00', 'Sec. Membership Revenue Per Event Credit Incl VAT': '0.00',
-        'Sec. Membership Activated On First Use': '-', 'Sec. Membership Auto Renew': '-', 'Payment Item': name,
+        'Sale Item ID': str(sale_item), 'Payment Date (IST)': ts(when), 'Service Date (IST)': ts(when), 'City': 'Mumbai' if c['host'] == '13752' else 'Bengaluru',
+        'Calculated Location': loc.strip(), 'Member ID': c['member_id'], 'Customer Name': f"{c['first']} {c['last']}", 'Customer Email': c['email'],
+        'Payment Item': name, 'Payment Category': kind, 'Membership Type': kind, 'Payment Value (Incl VAT)': f"{paid:,.2f}", 'Payment VAT': f"{vat:,.2f}",
+        'Payment Value (Excl VAT)': f"{paid - vat:,.2f}", 'Discount Value (Excl VAT)': f"{disc / 1.05:,.2f}", 'Discount Code': 'SHQ20OF' if disc else '',
+        'Paid In Money Credits': '0.00', 'Refunded': f"{refunded:,.2f}", 'Payment Status': status, 'Payment Method': random.choice(['stripe', 'UPI', 'cash', 'POS Machine']),
+        'Sold By': seller or '', 'Payment Transaction ID': str(sale_id + 7), 'Sale Reference': str(sale_id), 'Paying Member ID': c['member_id'], 'Host ID': c['host'],
+        'Product': name.replace('Studio ', ''), 'Main Category': main, 'Product Group': group,
     })
     ok = status == 'succeeded' and not voided
     return ok, paid, credits, days
@@ -325,18 +324,26 @@ for i in range(int(len(leads) * 0.8)):  # leads that never visited
         **{f'Follow Up {i} {k}': '-' for i in range(1, 5) for k in ('Date', 'Remarks')}, 'Center': loc.strip(), 'Class Type': 'Barre 57', 'Host ID': host,
         'Status': random.choice(['Lost', 'Open', 'Unresponsive']), 'Channel': ch, 'Period': 'All Time', 'UTM Source': '-', 'UTM Medium': '-', 'UTM Campaign': '-', 'UTM Term': '-', 'UTM Content': '-',
         'Purchases Count': '0.', 'LTV': '0.', 'Visits': '0.', 'Trial Status': 'Not Tried', 'Conversion Status': 'Not Converted', 'Retention Status': 'Not Retained'})
-meta = []
+write('❖ PM - Leads ❖.xlsx', {'◉ Leads': pd.DataFrame(leads), 'Tasks': pd.DataFrame([{'Host ID': '13752', 'Task ID': '1', 'Task Title': 'Check-in'}])})
+
+# ---------- pm_index (paid ads) ----------
+CAMPAIGNS = [('Meta', '9001', 'MUM-Bandra_Prospecting', 'Bandra'), ('Google', '9002', 'MUM_Kemps-Corner_Search', 'Kemps Corner'),
+             ('Meta', '9003', 'BLR_Kenkere-House_Prospecting', 'Kenkere House'), ('Google', '9004', 'Mumbai_Search_Campaign', 'Unassigned (Mumbai)')]
+ad_daily, camp_daily, ad_signups = [], [], []
 d = datetime(2026, 1, 1)
 while d < TODAY:
-    for camp in ['MUM-Bandra-Leads', 'MUM-Kemps-Leads', 'BLR-Kenkere-Leads']:
-        sp = random.uniform(1500, 4000); ld = np.random.poisson(sp / 900)
-        meta.append({'date': d.strftime('%Y-%m-%d'), 'account_id': '2148150425', 'account_name': 'Physique 57', 'campaign_id': str(abs(hash(camp)) % 10**10), 'campaign_name': camp,
-                     'objective': 'OUTCOME_LEADS', 'adset_id': '', 'adset_name': '', 'ad_id': '', 'ad_name': '', 'publisher_platform': 'instagram', 'impressions': int(sp * 2.2),
-                     'reach': int(sp * 1.7), 'frequency': 1.3, 'spend': round(sp, 6), 'clicks': int(sp / 20), 'inline_link_clicks': int(sp / 30), 'ctr': 2.1, 'cpc': 20, 'cpm': 450,
-                     'leads': ld, 'on_facebook_leads': 0, 'purchases': 0, 'purchase_value': 0, 'add_to_cart': 0, 'initiate_checkout': 0, 'cpl': '', 'cpa': '', 'roas': ''})
+    for pf, cid, cname, centre in CAMPAIGNS:
+        sp = round(random.uniform(1500, 4000), 2); impr = int(sp * 2.2); clk = int(sp / 20); ld = int(np.random.poisson(sp / 900)); day = d.strftime('%Y-%m-%d')
+        ad_daily.append({'date': day, 'platform': pf, 'campaign_id': cid, 'adset_or_adgroup_id': cid + '1', 'ad_id': cid + '11', 'spend': f'₹{sp:,.2f}', 'impressions': impr, 'clicks': clk,
+                         'link_clicks': int(clk * 0.7), 'landing_page_views': int(clk * 0.5), 'platform_reported_leads': ld})
+        camp_daily.append({'date': day, 'platform': pf, 'campaign_id': cid, 'spend': f'₹{sp:,.2f}', 'impressions': impr, 'clicks': clk, 'platform_reported_leads': ld})
+        for _ in range(ld):
+            ad_signups.append({'signup_date': day, 'centre': 'Bandra' if centre.startswith('Unassigned') else centre, 'is_first_signup_for_person': random.choice(['TRUE', 'TRUE', 'FALSE']), 'platform': pf,
+                               'match_level': 'ad', 'campaign_id': cid, 'campaign_name': cname, 'adset_or_adgroup_name': cname + ' set', 'ad_id': cid + '11', 'ad_name': cname + ' ad'})
     d += timedelta(days=1)
-write('❖ PM - Leads ❖.xlsx', {'◉ Leads': pd.DataFrame(leads), 'Meta_Daily_Data': pd.DataFrame(meta), 'Tasks': pd.DataFrame([{'Host ID': '13752', 'Task ID': '1', 'Task Title': 'Check-in'}]),
-                              'Sales': pd.DataFrame(sales[:500])})
+write('pm_index.xlsx', {'Ad Daily': pd.DataFrame(ad_daily), 'Campaign Daily': pd.DataFrame(camp_daily), 'Leads': pd.DataFrame(ad_signups),
+    'Campaign Performance': pd.DataFrame([{'platform': p, 'campaign_id': i, 'campaign_name': n, 'campaign_centre': c, 'objective_or_channel_type': 'LEADS', 'status': 'ENABLED'} for p, i, n, c in CAMPAIGNS]),
+    'Ad Performance': pd.DataFrame([{'platform': p, 'campaign_id': i, 'adset_or_adgroup_id': i + '1', 'adset_or_adgroup_name': n + ' set', 'ad_id': i + '11', 'ad_name': n + ' ad', 'ad_status': 'ENABLED'} for p, i, n, c in CAMPAIGNS])})
 
 # ---------- Lapsed New ----------
 lap = []

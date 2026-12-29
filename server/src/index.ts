@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
-import { config } from './config.js';
+import { config, jwtSecretProblem } from './config.js';
 import { log } from './util/log.js';
 import { warehouse } from './warehouse/db.js';
 import { appDb, usingPostgres, createUser, newId, parseJson, getResult, audit } from './store/app.js';
@@ -33,7 +33,7 @@ import { dataVersion, isStale, resetDataVersion } from './warehouse/version.js';
 import { detectAnomalies, forecast, runSql } from './analytics/analyses.js';
 import { syncFromGoogle, syncFromFiles, rebuildOnly, syncInProgress } from './ingest/pipeline.js';
 import { SOURCES } from './sources.js';
-import { MODELS } from './warehouse/models.js';
+import { MODELS, outdatedModels } from './warehouse/models.js';
 import { loadRules, saveRules } from './warehouse/rules.js';
 import { exploreClasses, explorerOptions } from './analytics/classExplorer.js';
 import { designerCatalog, renderDesign, fillAi } from './report/designer.js';
@@ -65,10 +65,23 @@ function auth(req: Request, res: Response, next: NextFunction) {
   const token = req.cookies?.p57bi ?? (req.headers.authorization ?? '').replace(/^Bearer /, '');
   try {
     const u = jwt.verify(token, config.jwtSecret) as User;
-    if (!allowedEmail(u.email)) { res.clearCookie('p57bi'); return res.status(401).json({ error: 'This account no longer has access' }); }
-    req.user = u; next();
+    // The token only says who this is. Role and access come from the user record, so changes apply within a minute.
+    currentUser(u.id).then((now) => {
+      if (!now || !allowedEmail(now.email)) { res.clearCookie('p57bi'); return res.status(401).json({ error: 'This account no longer has access' }); }
+      req.user = now; next();
+    }).catch((e) => { log.error({ err: (e as Error).message }, 'could not check the signed-in user'); res.status(503).json({ error: 'Could not check your account. Try again in a moment.' }); });
   } catch { res.status(401).json({ error: 'Not signed in' }); }
 }
+const userCache = new Map<string, { at: number; user: User | null }>();
+async function currentUser(id: string): Promise<User | null> {
+  const hit = userCache.get(id);
+  if (hit && Date.now() - hit.at < 60_000) return hit.user;
+  const user = (await (await appDb()).one<User>(`select id, email, name, role from users where id = ?`, [id])) ?? null;
+  userCache.set(id, { at: Date.now(), user });
+  return user;
+}
+/** Record-level data (client names, phones, emails) and free-form queries are not for the viewer role. */
+const analystUp = (req: Request, res: Response, next: NextFunction) => (req.user && req.user.role !== 'viewer' ? next() : res.status(403).json({ error: 'Your role can view reports but not client records or SQL. Ask an admin for analyst access.' }));
 const adminOnly = (req: Request, res: Response, next: NextFunction) => (req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Admins only' }));
 
 app.post('/api/auth/login', wrap(async (req, res) => {
@@ -219,7 +232,7 @@ app.post('/api/chat', async (req, res) => {
   try {
     let context: string | undefined;
     if (typeof req.body.reviewId === 'string') { const sv = await reviewStore.byId(req.user!.id, req.body.reviewId); if (sv) context = reviewContext(sv.review, sv.ai); }
-    await answer({ conversationId: req.body.conversationId, userId: req.user!.id, question: String(req.body.question ?? '').slice(0, 4000), emit,
+    await answer({ conversationId: req.body.conversationId, userId: req.user!.id, role: req.user!.role, question: String(req.body.question ?? '').slice(0, 4000), emit,
       controls: req.body.controls, domain: req.body.domain && domainById.has(req.body.domain) ? req.body.domain : undefined, context });
   } catch (e) { emit({ type: 'error', message: (e as Error).message }); }
   clearInterval(ping);
@@ -269,6 +282,7 @@ app.get('/api/results/:id/csv', wrap(async (req, res) => {
 }));
 app.post('/api/query', wrap(async (req, res) => res.json(await runMetricsQuery(req.body))));
 /* ── SQL console: read-only queries over curated models (same guard as the assistant's run_sql) ── */
+app.use('/api/sql', analystUp);
 app.get('/api/sql/schema', wrap(async (_req, res) => {
   const db = await warehouse();
   const rows = await db.all<{ table_name: string; column_name: string; data_type: string }>(
@@ -521,7 +535,7 @@ app.post('/api/review/:id/ai', wrap(async (req, res) => {
 
 
 /* ── drill-through: item-level records behind any number ──────────────── */
-app.post('/api/drill', wrap(async (req, res) => res.json(await runDrill(req.body))));
+app.post('/api/drill', analystUp, wrap(async (req, res) => res.json(await runDrill(req.body))));
 /* app configuration (admin can change every item; everyone gets the applied view) */
 app.get('/api/app-config', (_req, res) => { const c = appConfig(); res.json({ nav: c.nav ?? {}, reportTemplates: c.reportTemplates ?? null, analystTemplates: c.analystTemplates ?? null, appName: c.appName ?? null }); });
 app.get('/api/admin/config', adminOnly, (_req, res) => { const c = catalog(); res.json({ config: appConfig(), defaults: configDefaults(), topics: TOPICS, dimensions: c.dimensions, datasets: c.datasets }); });
@@ -569,6 +583,7 @@ app.put('/api/users/:id', adminOnly, wrap(async (req, res) => {
   if (b.email) await db.all(`update users set email = ? where id = ?`, [String(b.email).toLowerCase(), id]);
   if (b.role) await db.all(`update users set role = ? where id = ?`, [b.role, id]);
   if (b.password) { if (String(b.password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' }); await db.all(`update users set password_hash = ? where id = ?`, [await bcrypt.hash(String(b.password), 10), id]); }
+  userCache.delete(id);
   await audit(req.user!.id, 'user_update', { id, fields: Object.keys(b).filter((k) => k !== 'password') });
   res.json({ ok: true });
 }));
@@ -576,6 +591,7 @@ app.delete('/api/users/:id', adminOnly, wrap(async (req, res) => {
   const id = String(req.params.id);
   if (id === req.user!.id) return res.status(400).json({ error: "You can't delete your own account" });
   await (await appDb()).all(`delete from users where id = ?`, [id]);
+  userCache.delete(id);
   await audit(req.user!.id, 'user_delete', { id });
   res.json({ ok: true });
 }));
@@ -600,8 +616,8 @@ app.put('/api/prefs/:key', wrap(async (req, res) => { await setPref(req.user!.id
 app.get('/api/knowledge', wrap(async (_req, res) => { res.json({ house: houseKnowledge(), learned: await learnedKnowledge(), notes: await listNotes() }); }));
 app.put('/api/knowledge/house', adminOnly, wrap(async (req, res) => { saveHouseKnowledge(String(req.body?.markdown ?? '')); res.json({ ok: true }); }));
 app.post('/api/knowledge/rebuild', adminOnly, wrap(async (_req, res) => { res.json({ learned: await learnedKnowledge(true) }); }));
-app.post('/api/knowledge/notes', wrap(async (req, res) => { res.json(await addNote(String(req.body?.text ?? ''), String(req.body?.category ?? 'general'), 'settings', req.user!.email ?? req.user!.id)); }));
-app.delete('/api/knowledge/notes/:id', wrap(async (req, res) => { await deleteNote(String(req.params.id)); res.json({ ok: true }); }));
+app.post('/api/knowledge/notes', analystUp, wrap(async (req, res) => { res.json(await addNote(String(req.body?.text ?? ''), String(req.body?.category ?? 'general'), 'settings', req.user!.email ?? req.user!.id)); }));
+app.delete('/api/knowledge/notes/:id', analystUp, wrap(async (req, res) => { await deleteNote(String(req.params.id)); res.json({ ok: true }); }));
 app.get('/api/classes/explore/options', wrap(async (_req, res) => { res.json(explorerOptions()); }));
 app.post('/api/classes/explore', wrap(async (req, res) => { res.json(await exploreClasses(req.body)); }));
 app.get('/api/locations', wrap(async (_req, res) => {
@@ -784,6 +800,7 @@ try {
   }
   throw e;
 }
+if (jwtSecretProblem) log.error(`${jwtSecretProblem}. Using a generated secret; set JWT_SECRET to a long random value so sign-ins survive redeploys.`);
 app.listen(config.port, () => log.info(`Physique 57 BI listening on http://localhost:${config.port}`));
 
 /**
@@ -802,6 +819,7 @@ const REQUIRED_COLUMNS: Record<string, string[]> = { fct_new_clients: ['is_trial
       const have = new Set((await db.columns(table)).map((c) => c.name));
       missing.push(...cols.filter((c) => !have.has(c)).map((c) => `${table}.${c}`));
     }
+    missing.push(...(await outdatedModels(db)));
     if (!missing.length || syncInProgress()) return;
     log.info({ missing }, 'warehouse is older than the models — rebuilding from synced data');
     const r = await rebuildOnly();
@@ -823,8 +841,11 @@ if (minutes > 0 && fs.existsSync(config.googleCredentialsFile)) {
       const db = await warehouse();
       const empty = !(await db.tableExists('fct_sales'));
       const last = empty ? null : await db.one<{ age: number }>(`select date_diff('minute', max(finished_at)::timestamp, now()::timestamp)::int age from _sync_log`).catch(() => null);
-      if (!empty && last?.age !== undefined && last.age !== null && last.age < minutes) return;
-      log.info({ empty, minutesSinceLastSync: last?.age ?? null }, 'data missing or stale — syncing now');
+      // a source added in an update has no table yet: fetch it now instead of waiting for the next interval
+      let newSource = false;
+      for (const s of SOURCES) for (const t of s.tabs) if (!(await db.tableExists(`raw_${t.table}`))) newSource = true;
+      if (!empty && !newSource && last?.age !== undefined && last.age !== null && last.age < minutes) return;
+      log.info({ empty, newSource, minutesSinceLastSync: last?.age ?? null }, 'data missing or stale — syncing now');
       const r = await syncFromGoogle({ force: empty });
       if (empty || changedSomething(r)) afterSync();
       log.info({ status: r.status }, 'start-up sync finished');

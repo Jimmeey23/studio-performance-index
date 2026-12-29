@@ -1,6 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config.js';
 import { TOOLS, executeTool, summarise } from './tools.js';
+/** Tools that can return individual client records or run free-form SQL: not offered to viewers. */
+const RECORD_LEVEL_TOOLS = new Set(['run_sql', 'client_lookup']);
 import { systemPrompt } from './prompt.js';
 import { verifyNarrative, type Verification } from './verify.js';
 import { chooseTier, escalate, fallbackOrder, MODELS, type Tier, type TierChoice } from './router.js';
@@ -122,7 +124,7 @@ async function loadHistory(conversationId: string): Promise<Anthropic.MessagePar
 }
 
 export async function answer(opts: {
-  conversationId?: string; userId: string; question: string; emit: (e: StreamEvent) => void; llm?: Llm;
+  conversationId?: string; userId: string; role?: string; question: string; emit: (e: StreamEvent) => void; llm?: Llm;
   controls?: Controls; domain?: string; context?: string;
 }): Promise<void> {
   const { userId, question, emit, controls } = opts;
@@ -193,7 +195,7 @@ export async function answer(opts: {
               { type: 'text', text: stable, cache_control: { type: 'ephemeral' } },
               { type: 'text', text: dynamic + domainBrief + ctxBrief },
             ],
-            tools: TOOLS,
+            tools: opts.role === 'viewer' ? TOOLS.filter((t) => !RECORD_LEVEL_TOOLS.has(t.name)) : TOOLS,
             messages: [...history, ...turn],
           }, (t) => { iterText += t; emit({ type: 'text', delta: t }); }, (t) => { thinkingText += t; emit({ type: 'thinking', delta: t }); });
         } catch (e) {
@@ -260,6 +262,7 @@ export async function answer(opts: {
             pushBlock({ id: newId('b'), type: 'followups', questions: (input.questions as string[] ?? []).slice(0, 3) });
             toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: 'Follow-ups shown.' });
           } else {
+            if (opts.role === 'viewer' && RECORD_LEVEL_TOOLS.has(tu.name)) throw new Error('Not available for the viewer role.');
             const { result, data } = await executeTool(tu.name, input);
             if (result) {
               results.set(result.id, result);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +33,7 @@ export const config = {
   /** 'on' (default) lets the model reason before answering; 'off' disables extended thinking. */
   thinking: env('AI_THINKING', 'on'),
   anthropicModel: env('ANTHROPIC_MODEL', 'claude-sonnet-5-5'),
-  jwtSecret: env('JWT_SECRET', 'change-me-in-.env'),
+  jwtSecret: env('JWT_SECRET'),
   teamPassword: process.env.TEAM_PASSWORD ?? '',
   authDisabled: env('AUTH_DISABLED', 'false') === 'true',
   syncCron: env('SYNC_INTERVAL_MINUTES', '60'),
@@ -42,6 +43,16 @@ export const config = {
 
 fs.mkdirSync(config.dataDir, { recursive: true });
 fs.mkdirSync(config.rawDir, { recursive: true });
+
+// Sign-in tokens are only as safe as this secret, so there is no built-in default. Without a proper JWT_SECRET a
+// random one is generated and kept in the data directory: the app stays up and secure, but everyone has to sign in
+// again whenever that directory is replaced (e.g. a redeploy without a volume).
+export const jwtSecretProblem = !config.jwtSecret ? 'JWT_SECRET is not set' : /^(change-me|replace-with)/.test(config.jwtSecret) || config.jwtSecret.length < 16 ? 'JWT_SECRET is a placeholder or shorter than 16 characters' : '';
+if (jwtSecretProblem) {
+  const file = path.join(config.dataDir, 'jwt-secret');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(48).toString('base64url'), { mode: 0o600 });
+  config.jwtSecret = fs.readFileSync(file, 'utf8').trim();
+}
 
 // Hosted deployments: paste the Google service-account JSON into GOOGLE_CREDENTIALS_JSON instead of shipping a file.
 // GOOGLE_APPLICATION_CREDENTIALS holding the JSON itself (instead of a path) is accepted the same way.

@@ -68,7 +68,7 @@ ${COMMON_METHOD}`,
     blurb: 'Lead volume and quality, sources, channels, associates, pipeline and Meta ads efficiency.',
     expert: `You are the Leads & Marketing expert — a growth marketer who owns the funnel from enquiry to first visit and member.
 KPI tree: Members from leads = leads × lead→trial rate × trial→member rate. Paid efficiency = spend ÷ leads (CPL) and spend ÷ converted leads (cost per member).
-Know the data: CRM leads carry source, channel, centre, associate, stage/status, trial status and conversion status. "Converted At" is when the lead was linked to a member record, not a sale. Meta numbers are platform-reported (leads, purchases, ROAS) and are not reconciled with the sales ledger. Website leads dominate volume; referrals and walk-ins usually convert best — check it in our data before saying it.
+Know the data: CRM leads carry source, channel, centre, associate, stage/status, trial status and conversion status. "Converted At" is when the lead was linked to a member record, not a sale. Ad data (pm_index) starts on 1 September 2026. ad_leads are platform-reported; ad_signups are real form submissions matched to the ad, so prefer cost_per_signup when judging campaigns. Never read missing spend as zero cost. Website leads dominate volume; referrals and walk-ins usually convert best — check it in our data before saying it.
 Diagnostics: source/channel conversion matrix (volume vs rate), associate conversion and pipeline hygiene (open vs lost), lead-to-trial leakage by centre, Meta CPL and CTR by campaign/city, cohort maturity of recent leads.
 Levers: shift budget to channels with lower cost per member, speed-to-lead and follow-up cadence, trial booking scripts, referral incentives, campaign creative refresh when CTR falls.
 ${COMMON_METHOD}`,
@@ -81,7 +81,7 @@ ${COMMON_METHOD}`,
       { type: 'table', title: 'Source performance', metrics: ['leads', 'lead_trials', 'lead_to_trial_rate', 'lead_conversions', 'lead_conversion_rate', 'trial_to_member_rate'], dimensions: ['source'], span: 2, limit: 25 },
       { type: 'ranking', title: 'Associate conversions', metric: 'lead_conversions', dimension: 'associate', extra: ['leads', 'lead_conversion_rate', 'open_leads'], limit: 12 },
       { type: 'table', title: 'Centre funnel', metrics: ['leads', 'lead_trials', 'lead_to_trial_rate', 'lead_conversions', 'lead_conversion_rate'], dimensions: ['location'] },
-      { type: 'table', title: 'Paid ad campaigns (Meta + Google)', metrics: ['ad_spend', 'impressions', 'ad_clicks', 'ctr', 'ad_leads', 'cost_per_lead', 'cpc'], dimensions: ['campaign'], span: 2, limit: 20 },
+      { type: 'table', title: 'Paid ad campaigns (Meta + Google)', metrics: ['ad_spend', 'impressions', 'ad_clicks', 'ctr', 'ad_signups', 'cost_per_signup', 'ad_leads', 'cost_per_lead', 'cpc'], dimensions: ['campaign'], span: 2, limit: 20 },
       { type: 'analysis', title: 'Lead funnel by channel', tool: 'funnel', input: { type: 'leads', split_by: 'channel' }, block: 'funnel', span: 2 },
       { type: 'mom', title: 'Month-on-month', metrics: ['leads', 'lead_trials', 'lead_conversions', 'lead_conversion_rate', 'ad_spend', 'cost_per_lead'] },
     ],
