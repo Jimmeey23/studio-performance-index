@@ -51,7 +51,7 @@ You don't need Google access to get going: Settings › "Upload .xlsx exports" (
 | Workbook | Tabs used → model | Source of truth for |
 |---|---|---|
 | Sales Analytics | Sales → `fct_sales` | Revenue, transactions, paying clients, discounts, refunds, associates |
-| Sales - Raw | Memberships → `dim_product`; Pricing Bengaluru | Product catalog |
+| Sales - Raw | Memberships → `dim_product` | Product catalog |
 | Day End Report - Part 1 | New → `fct_new_clients`; Late Cancellations; Payroll → `fct_teacher_month` | New clients, trial conversion, retention, teacher stats |
 | Day End Report - Part 3 | Sessions → `fct_sessions`; VC → `fct_member_month` | Classes, capacity, fill rate, class averages |
 | Day End Report - Part 4 | Checkins → `fct_checkins` | Visits and bookings from 2024 |

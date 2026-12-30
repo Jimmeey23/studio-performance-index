@@ -44,8 +44,6 @@ export const SOURCES: SourceSpec[] = [
     tabs: [
       { tab: 'Memberships', table: 'products', role: 'dimension',
         description: 'Momence membership/package catalog (price, duration, credits, intro-offer flag).' },
-      { tab: 'Pricing Bengaluru', table: 'pricing_blr', role: 'reference',
-        description: 'Bengaluru price list (pre/post tax, validity, sessions).' },
     ],
     ignoredTabs: [
       { tab: 'Sales', reason: 'Plain Momence export without refunds or full categories — Sales Analytics is canonical (would double count revenue).' },

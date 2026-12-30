@@ -206,12 +206,11 @@ def write(name, sheets):
 products_df = pd.DataFrame([{'id': str(33600 + i), 'hostId': '13752', 'type': 'package-events' if p[3] else 'subscription', 'subscriptionType': 'absolute', 'name': p[0], 'price': p[2],
     'duration': p[4], 'durationUnit': 'days', 'numberOfEvents': p[3] or '', 'isIntroOffer': 'TRUE' if 'Newcomer' in p[0] else 'FALSE', 'autoRenew': 'FALSE',
     'activeSignups': random.randint(5, 400), 'hostName': 'Physique 57 Mumbai', 'isDeleted': 'FALSE', 'disabled': 'FALSE'} for i, p in enumerate(PRODUCTS)])
-pricing = pd.DataFrame([{'Name': p[0], 'Host Id': '33905', 'Price': round(p[2] / 1.05), 'Validity': p[4], 'Validity Unit': 'days', 'No of Sessions': p[3] or '', 'Freeze Attempts': 1, 'Freeze Duration': 7, 'Tax': '5%', 'Price after Tax': p[2], 'Discount': '', 'Location': 'Bengaluru', 'Studios': 'Kenkere House'} for p in PRODUCTS])
 sales_df = pd.DataFrame(sales)
 # inject one exact duplicate row (real-world export quirk) to test de-duplication
 sales_df = pd.concat([sales_df, sales_df.iloc[[5]]], ignore_index=True)
 write('Sales Analytics.xlsx', {'Sales': sales_df, 'Pivot Table 1': pd.DataFrame({'x': [1]})})
-write('Sales - Raw.xlsx', {'Memberships': products_df, 'Pricing Bengaluru': pricing, 'Pivot Table 24': pd.DataFrame({'x': [1]})})
+write('Sales - Raw.xlsx', {'Memberships': products_df, 'Pivot Table 24': pd.DataFrame({'x': [1]})})
 
 # ---------- Part 4 Checkins ----------
 ck = []
