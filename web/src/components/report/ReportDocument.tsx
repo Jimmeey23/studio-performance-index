@@ -10,6 +10,7 @@ import { usePolarity } from '../../lib/catalog';
 import { drillFor, useDrill } from '../../lib/drill';
 import { LIGHT_THEME } from '../../lib/echarts';
 import { ChartBlock, colorFor } from '../blocks/Charts';
+import { MAX_CARDS } from '../../lib/layout';
 import { DEFAULT_LAYOUT, fmtDelta, fmtK, shortLabels, tone, type Kpi, type ReportData, type ReportInsights, type ReportLayout, type ReportPeriod, type ReportSection, type ReportTable, type Spotlight } from '../../lib/report';
 import { ACCENTS, currentAccent, mix, type AccentPair } from '../../lib/theme';
 import { BRAND, coverPhotoFor, photoByKey, photoForSection } from '../../lib/brand';
@@ -510,7 +511,7 @@ export function ReportDocument({ data: raw, insights, aiLoading, layout = DEFAUL
   const movers = (ks: Kpi[]) => [...ks].filter((k) => k.chg !== null && k.series.filter((v) => v !== null).length > 2).sort((a, b) => Math.abs(b.chg ?? 0) - Math.abs(a.chg ?? 0));
   const fillFrom = (ks: Kpi[], quotes: (string | undefined)[], label = 'In focus') => (i: number) => { const m = movers(ks); return <Filler k={m[i % Math.max(1, m.length)] ?? ks[0]} quote={quotes.filter(Boolean)[i] ?? undefined} P={P} L={L} label={i ? 'Also worth watching' : label} />; };
   const B = (key: string, node: ReactNode, keep?: boolean): Blk => ({ key, node, keep });
-  const kpiGrid = (ks: Kpi[], extra?: { dimension: string; values: string[] }[]) => <div className={clsx('rp-kpi-grid', lay.kpiCols === 3 ? 'g3' : lay.kpiCols === 4 ? 'g4' : ks.length > 6 || ks.length === 4 ? 'g4' : 'g3')}>{ks.map((k) => <KpiTile key={k.id} k={k} L={L} onDrill={kd(k, extra)} />)}</div>;
+  const kpiGrid = (all: Kpi[], extra?: { dimension: string; values: string[] }[]) => { const ks = all.slice(0, MAX_CARDS); return <div className={clsx('rp-kpi-grid', lay.kpiCols === 3 ? 'g3' : lay.kpiCols === 4 ? 'g4' : ks.length > 6 || ks.length === 4 ? 'g4' : 'g3')}>{ks.map((k) => <KpiTile key={k.id} k={k} L={L} onDrill={kd(k, extra)} />)}</div>; };
   const chart = (c0: ReportSection['charts'][number], h = 200) => {
     const c = chartAs.has(c0.id) ? { ...c0, chart: chartAs.get(c0.id)! } : c0;
     const hh = c.chart === 'horizontal_bar' ? Math.min(300, Math.max(150, 40 + c.result.rows.length * 15)) : c.chart === 'pie' ? Math.min(h, 210) : h; // bars sized to their rows; pies kept round

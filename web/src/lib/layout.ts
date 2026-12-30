@@ -14,6 +14,9 @@ export function packRows<T>(items: T[], isFull: (x: T) => boolean): { item: T; f
   return out;
 }
 
+/** No tab shows more metric cards than this; anything beyond it is listed underneath instead. */
+export const MAX_CARDS = 8;
+
 /** Column spans on a 60-track grid for n metric cards: rows of at most `max` (up to 6), as even as possible, always full. */
 export function cardSpans(n: number, max = 4): number[] {
   const rows = Math.ceil(n / max); const out: number[] = [];

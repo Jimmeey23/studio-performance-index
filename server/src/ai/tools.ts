@@ -178,7 +178,7 @@ export const TOOLS: Anthropic.Tool[] = [
               type: { type: 'string', enum: ['kpis', 'table', 'chart', 'forecast_chart', 'heatmap', 'funnel', 'insights'] },
               result_id: { type: 'string' },
               title: { type: 'string' },
-              metrics: { type: 'array', items: { type: 'string' }, description: 'kpis: metric ids to show as cards' },
+              metrics: { type: 'array', items: { type: 'string' }, description: 'kpis: metric ids to show as cards (at most 8, most important first)' },
               columns: { type: 'array', items: { type: 'string' }, description: 'table: column keys to show (default all)' },
               pivot: { type: 'object', properties: { rows: { type: 'string' }, columns: { type: 'string' }, value: { type: 'string' } }, description: 'table: pivot rows×columns of one value' },
               view: { type: 'string', enum: ['table', 'mom', 'pivot', 'grouped'], description: 'table default view. Use "mom" for month-on-month results (grain=month): months become columns, newest on the left.' },

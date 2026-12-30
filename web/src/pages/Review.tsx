@@ -1,8 +1,12 @@
 /**
  * Executive Performance Review — a live, studio-level senior-management review.
  * Pick a period and studio(s); the numbers are computed instantly and the AI
- * writes each part (at a glance + every section) once. Saved reviews reopen
+ * writes each part (summary + every section) once. Saved reviews reopen
  * as they were, and the most recently opened review is shown by default.
+ *
+ * Every chapter reads the same way and says each thing once: the verdict, at most
+ * eight numbers, what changed next to what to do, the main charts, then the
+ * evidence (every table, the full commentary) one click away.
  */
 import { createPortal } from 'react-dom';
 import { GuideOverlay, showAnn } from '../components/report/GuideOverlay';
@@ -15,8 +19,8 @@ import clsx from 'clsx';
 import * as EX from '../lib/exportReport';
 import { collectReadouts, readoutCsv, readoutJson, readoutMarkdown } from '../lib/readout';
 import {
-  AlertTriangle, ArrowDownRight, ArrowUpRight, CalendarRange, Check, Filter, Flag, Lightbulb,
-  Link2, Loader2, Play, ChevronDown, MessageSquare, Pin, ScrollText, SlidersHorizontal, BookOpenText, ArrowLeft, ArrowRight, Pencil, PenLine, Printer, Download, Copy, FileText, Minus, RefreshCw, Sparkles, Target, Trash2, TrendingDown, TrendingUp, Trophy, Wand2, X, Headphones, ShieldCheck, SkipBack, SkipForward,
+  AlertTriangle, ArrowDownRight, ArrowUpRight, Check,
+  Link2, Loader2, Play, ChevronDown, MessageSquare, Pin, ScrollText, SlidersHorizontal, ArrowLeft, Pencil, PenLine, Printer, Download, Copy, FileText, Minus, RefreshCw, Sparkles, Target, Trash2, TrendingDown, TrendingUp, Wand2, X, Headphones, ShieldCheck, SkipBack, SkipForward,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useMe } from '../App';
@@ -29,7 +33,7 @@ import { fmtDelta, fmtK, tone, type Kpi, type ReportPeriod } from '../lib/report
 import { BRAND } from '../lib/brand';
 import { InteractiveChart } from '../components/blocks/Charts';
 import { AdvancedTable } from '../components/blocks/AdvancedTable';
-import { cardSpans } from '../lib/layout';
+import { cardSpans, MAX_CARDS } from '../lib/layout';
 import { CountUp, Sparkline } from '../components/Animated';
 import { useDrill, type DrillFilter } from '../lib/drill';
 import { TrainerAvatar } from '../lib/trainers';
@@ -42,6 +46,7 @@ import { SpeakerPanel, type SpeakerChapter } from '../components/report/Speaker'
 import { ChapterNotes, InkLayer, NotesCtx, NotesPanel, NOTE_KINDS, PointerFx, PresenterBar, SaveChip, type InkStroke, type NoteKind, type ReviewNote, type Tool } from '../components/report/Presenter';
 import { autosave, pendingBody, useSaveState } from '../lib/autosave';
 import '../review.css';
+import '../reviewDoc.css';
 
 /* ── types (mirror server/src/report/review.ts) ── */
 type Chart = { id: string; title: string; chart: string; seriesBy?: string; y?: string[]; result: Result };
@@ -73,11 +78,11 @@ type Extras = { pins: PinItem[]; notes: ReviewNote[]; speaker?: Record<string, s
 type AI = { glance?: GlanceAI; sections: Record<string, SectionAI>; extras?: Partial<Extras> };
 /** Assistant results the user pinned into a chapter. */
 const PinsCtx = createContext<{ pins: PinItem[]; remove: (id: string) => void } | null>(null);
-function Pins({ part, n }: { part: string; n: string }) {
+function Pins({ part }: { part: string }) {
   const c = useContext(PinsCtx); const mine = c?.pins.filter((p) => p.part === part) ?? [];
   if (!c || !mine.length) return null;
   return <>
-    <div className="epr-sub epr-rv in"><span>{n}</span><h3>Added to this report</h3><em>{mine.length} item{mine.length === 1 ? '' : 's'}</em></div>
+    <Head title="Added to this report" note={`${mine.length} item${mine.length === 1 ? '' : 's'}`} />
     <div className="epr-pins">{mine.map((p) => (
       <div key={p.id} className="epr-pin">
         <div className="epr-pin-h"><Pin size={12} /><span>Added {new Date(p.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span><button className="no-print" onClick={() => c.remove(p.id)} title="Remove from report"><Trash2 size={13} /></button></div>
@@ -113,6 +118,12 @@ type NarrTrack = { id: string; title: string; clips: { id: string; section: stri
  * Spoken numbers are matched against the numbers shown on screen (₹33.9L, 18.8%, 11,076 …) — the strongest signal;
  * keywords break ties and cover sentences without numbers. */
 const GUIDE_SEL = '.epr-kpi, .epr-card, tr, .epr-spot, .epr-hero-lead, .epr-sum, li, p';
+const CLOSED = '.pr-panel:not(.on), .pr-fold:not(.open) > .pr-fold-b';
+/** Opens the tab or fold an element sits in; false when it was already showing. */
+function openFor(el: HTMLElement): boolean {
+  const box = el.closest<HTMLElement>(CLOSED); if (!box) return false;
+  document.querySelector<HTMLElement>(`[aria-controls="${box.id}"]`)?.click(); return true;
+}
 const clearGuide = () => { document.querySelectorAll('.epr-guide').forEach((x) => x.classList.remove('epr-guide')); showAnn(null); lastGuide = null; };
 const SCALE: Record<string, number> = { k: 1e3, l: 1e5, cr: 1e7, m: 1e6 };
 function shownNums(txt: string): { v: number; u: string }[] {
@@ -135,11 +146,12 @@ function scoreEl(el: HTMLElement, cue: NarrCue, nums: NarrCue['nums'], home: HTM
   cue.terms.forEach((t, i) => { const w = cue.terms.length - i; const lt = t.toLowerCase(); if (head.includes(lt)) sc += 3 * w; else if (txt.includes(lt)) sc += w; });
   if (sc <= 0) return 0;
   if (home.contains(el)) sc += 2;
+  if (el.closest(CLOSED)) sc *= 0.7;                  // prefer what is already on screen
   if (el.matches('.epr-kpi, tr')) sc *= 1.6; else if (nums.length && el.matches('p, li')) sc *= 0.6;   // numbers belong on metrics and rows, not prose
   return sc - raw.length / 2000;                     // prefer the tightest element (a KPI or one row over a whole card)
 }
 let lastGuide: { sec: string; at: number } | null = null;
-function guideTo(cue: NarrCue) {
+function guideTo(cue: NarrCue, opened = false) {
   const home = document.getElementById(`epr-${cue.sec}`); if (!home) return;
   const scope = cue.nums.length ? document : home;   // a spoken number can live in any chapter
   const cands = cue.terms.length || cue.nums.length ? [...scope.querySelectorAll<HTMLElement>(GUIDE_SEL)] : [];
@@ -152,11 +164,12 @@ function guideTo(cue: NarrCue) {
   }
   const best = targets[0] ?? pick(cue.nums);
   if (best && !targets.length) targets.push(best);
+  if (best && !opened && openFor(best)) { setTimeout(() => guideTo(cue, true), 120); return; }
   // keep only what fits on one screen together with the main target (no vertical scrolling between them)
   const vh = window.innerHeight; const room = vh - 230;
   const group: HTMLElement[] = [];
   if (best) { let top = best.getBoundingClientRect().top, bot = best.getBoundingClientRect().bottom;
-    for (const t of targets) { const r = t.getBoundingClientRect(); const nt = Math.min(top, r.top), nb = Math.max(bot, r.bottom); if (nb - nt <= room) { group.push(t); top = nt; bot = nb; } } }
+    for (const t of targets) { if (t.closest(CLOSED)) continue; const r = t.getBoundingClientRect(); const nt = Math.min(top, r.top), nb = Math.max(bot, r.bottom); if (nb - nt <= room) { group.push(t); top = nt; bot = nb; } } }
   document.querySelectorAll('.epr-guide').forEach((x) => x.classList.remove('epr-guide'));
   group.forEach((t) => t.classList.add('epr-guide'));
   // scroll only when the group is not already comfortably on screen; then centre the whole group
@@ -324,23 +337,13 @@ const useRD = () => useContext(RDrill);
 const clickable = (fn?: () => void) => fn ? { onClick: fn, role: 'button' as const, tabIndex: 0, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); } }, 'data-drill': '' } : {};
 
 /* ── small building blocks ── */
-function useReveal() {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const root = ref.current; if (!root) return;
-    const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: 0.08 });
-    const scan = () => root.querySelectorAll('.epr-rv:not(.in)').forEach((el) => io.observe(el));
-    scan(); const mo = new MutationObserver(scan); mo.observe(root, { childList: true, subtree: true });
-    return () => { io.disconnect(); mo.disconnect(); };
-  }, []);
-  return ref;
-}
+
 const Shimmer = ({ lines = 3 }: { lines?: number }) => <div className="epr-shimmer">{Array.from({ length: lines }, (_, i) => <i key={i} style={{ width: `${92 - i * 11}%` }} />)}</div>;
 const AUTHOR = 'Jimmeey G.';
 const VERDICT_CLS: Record<string, string> = { up: 'good', down: 'bad', mixed: 'mixed', flat: 'flat' };
 function VerdictChip({ v }: { v?: Verdict }) {
   if (!v) return null;
-  return <span className={clsx('epr-verdict', VERDICT_CLS[v.tone])} title={v.why}>{v.tone === 'up' ? <TrendingUp size={12} /> : v.tone === 'down' ? <TrendingDown size={12} /> : <Minus size={12} />}{v.label}</span>;
+  return <span className={clsx('pr-verdict', VERDICT_CLS[v.tone])} title={v.why}><i />{v.label}</span>;
 }
 /** Every figure in the AI text is checked against the computed data; anything that doesn't match is shown, never hidden. */
 function VerifyTag({ v }: { v?: Verification }) {
@@ -349,16 +352,72 @@ function VerifyTag({ v }: { v?: Verification }) {
     ? <span className="epr-verify warn" title={`Figures not found in the computed data: ${v.unmatched.join(', ')}. Treat them with caution.`}><AlertTriangle size={11} />{v.unmatched.length} of {v.checked} figures unverified</span>
     : <span className="epr-verify ok" title="Every figure in this commentary matches the computed data."><ShieldCheck size={11} />{v.checked} figures verified</span>;
 }
-function Takeaways({ items, title = 'Key takeaways', verify }: { items?: string[]; title?: string; verify?: Verification }) {
-  if (!items?.length) return null;
-  return <div className="epr-takeaways epr-rv"><div className="epr-card-h"><Target size={14} />{title}<span className="ml-auto"><VerifyTag v={verify} /></span></div><ol>{items.map((x, i) => <li key={i}>{x}</li>)}</ol></div>;
+const norm = (t: string) => t.toLowerCase().replace(/^(mixed|under pressure|improving|stable|steady|too early to judge)\s*[:—-]\s*/, '').replace(/[^a-z0-9%₹.]+/g, ' ').trim();
+/** Keeps only statements the reader has not already met (`seen` = text shown above). */
+function unsaid(items: string[], seen: (string | undefined)[]): string[] {
+  const said = seen.filter((x): x is string => !!x).map(norm); const out: string[] = [];
+  for (const t of items) { const n = norm(t); if (!n || said.some((x) => x.includes(n) || n.includes(x))) continue; said.push(n); out.push(t); }
+  return out;
+}
+/** First sentence reads as the point, the rest as its support. */
+function Point({ text }: { text: string }) {
+  const [a, ...rest] = sentences(text);
+  return rest.length ? <p><b>{a}</b> {rest.join(' ')}</p> : <p className="one">{a}</p>;
+}
+/** A short list; anything past `n` waits behind one button (and always prints). */
+function Points({ items, n = 3 }: { items: string[]; n?: number }) {
+  const [all, setAll] = useState(IS_PDF);
+  return <>
+    <ul className="pr-points">{items.map((t, i) => <li key={i} className={clsx(i >= n && !all && 'pr-later')}><Point text={t} /></li>)}</ul>
+    {items.length > n && !IS_PDF && <button className="pr-more no-print" aria-expanded={all} onClick={() => setAll((x) => !x)}>{all ? 'Show fewer' : `${items.length - n} more`}</button>}
+  </>;
+}
+const Head = ({ title, note, right }: { title: string; note?: string; right?: ReactNode }) => <div className="pr-head"><h3>{title}</h3>{note && <em>{note}</em>}{right && <span className="r">{right}</span>}</div>;
+/** Supporting material, closed until asked for. Always open in print. */
+function Fold({ id, title, note, children }: { id: string; title: string; note?: string; children: ReactNode }) {
+  const [open, setO] = useState(IS_PDF);
+  return (
+    <div className={clsx('pr-fold', open && 'open')}>
+      <button className="pr-fold-h" aria-expanded={open} aria-controls={id} onClick={() => setO((x) => !x)}><b>{title}</b>{note && <em>{note}</em>}<ChevronDown size={16} /></button>
+      <div className="pr-fold-b" id={id}><h3 className="pr-xh">{title}</h3>{children}</div>
+    </div>
+  );
+}
+type PanelDef = { id: string; title: string; node: ReactNode; lazy?: boolean };
+/** Every table and breakdown of a chapter in one place: a list on the left, one panel on the right.
+ *  All panels stay in the document so exports, print and the readout script still contain them. */
+function Evidence({ part, panels }: { part: string; panels: PanelDef[] }) {
+  const [on, setOn] = useState(0); const [seen, setSeen] = useState<Set<number>>(new Set([0]));
+  const [printing, setPrinting] = useState(IS_PDF);
+  useEffect(() => {
+    const a = () => setPrinting(true), b = () => setPrinting(IS_PDF);
+    window.addEventListener('beforeprint', a); window.addEventListener('afterprint', b);
+    return () => { window.removeEventListener('beforeprint', a); window.removeEventListener('afterprint', b); };
+  }, []);
+  if (!panels.length) return null;
+  const every = printing; const cur = Math.min(on, panels.length - 1);
+  const pick = (i: number) => { setOn(i); setSeen((x) => new Set(x).add(i)); };
+  const key = (ev: React.KeyboardEvent) => {
+    const d = ev.key === 'ArrowDown' || ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowUp' || ev.key === 'ArrowLeft' ? -1 : 0; if (!d) return;
+    ev.preventDefault(); ev.stopPropagation(); const i = (cur + d + panels.length) % panels.length; pick(i); document.getElementById(`ev-${part}-t${i}`)?.focus();
+  };
+  return (
+    <div className="pr-block">
+      <Head title="Evidence" note="Select any value for the records behind it" />
+      <div className={clsx('pr-ev', every && 'all')}>
+        <div className="pr-ev-tabs no-print" role="tablist" aria-label="Evidence" onKeyDown={key}>{panels.map((p, i) => (
+          <button key={p.id} id={`ev-${part}-t${i}`} role="tab" aria-selected={i === cur} aria-controls={`ev-${part}-${i}`} tabIndex={i === cur ? 0 : -1} onClick={() => pick(i)}>{p.title}</button>))}</div>
+        <div className="pr-ev-body">{panels.map((p, i) => (
+          <div key={p.id} id={`ev-${part}-${i}`} role="tabpanel" className={clsx('pr-panel', (i === cur || every) && 'on')}>{!p.lazy || every || seen.has(i) ? p.node : null}</div>))}</div>
+      </div>
+    </div>
+  );
 }
 function DataIntegrity({ rv }: { rv: Review }) {
   const checks = rv.integrity ?? []; const cav = rv.caveats ?? [];
   if (!checks.length && !cav.length && !rv.dataThrough) return null;
   return (
-    <div className="epr-integrity epr-rv">
-      <div className="epr-card-h"><ShieldCheck size={14} />Data integrity</div>
+    <div className="epr-integrity">
       {rv.dataThrough && <p className="epr-small">Data through: sales {rv.dataThrough.sales ?? 'no records'} · class attendance {rv.dataThrough.classes ?? 'no records'} (period ends {rv.request.end}).</p>}
       {checks.length > 0 && <table><thead><tr><th>Cross-check</th><th>Source A</th><th>Source B</th><th>Gap</th><th /></tr></thead><tbody>{checks.map((c) => (
         <tr key={c.label} title={c.note}><td>{c.label}</td><td>{c.a.label} <b>{fmt(c.a.value, c.format as never)}</b></td><td>{c.b.label} <b>{fmt(c.b.value, c.format as never)}</b></td>
@@ -372,27 +431,40 @@ function AiTag({ ai, loading }: { ai?: { source: string; model?: string }; loadi
   if (!ai) return null;
   return <span className="epr-aitag"><PenLine size={11} />{AUTHOR}</span>;
 }
-function Delta({ k, base, P }: { k: Kpi; base: Base; P: ReportPeriod }) {
+function Delta({ k, base }: { k: Kpi; base: Base }) {
   const c = base === 'prev' ? k.chg : base === 'ytd' ? k.chgYtd : k.chgLy;
   const t = tone(k, c); const I = c === null || c === 0 ? Minus : c > 0 ? ArrowUpRight : ArrowDownRight;
-  const lab = base === 'prev' ? P.prevLabel : base === 'ytd' ? P.ytdLabel : P.lyLabel;
-  return <span className={clsx('epr-delta', t > 0 ? 'good' : t < 0 ? 'bad' : 'flat')}><I size={12} />{fmtDelta(c, k.format)}<em>vs {lab}</em></span>;
+  return <span className={clsx('kpi-chg', t > 0 ? 'good' : t < 0 ? 'bad' : 'flat')}><I size={13} strokeWidth={2.4} />{fmtDelta(c, k.format)}</span>;
 }
-function KpiCard({ k, base, P, i = 0, big }: { k: Kpi; base: Base; P: ReportPeriod; i?: number; big?: boolean }) {
+/** The barre: a line from the lowest to the highest month on record, a dot where this period sits, a tick for the comparison. */
+function Barre({ k, P, refv, ends = true }: { k: Kpi; P: ReportPeriod; refv?: number | null; ends?: boolean }) {
+  const vals = k.series.filter((v): v is number => v !== null && isFinite(v)); if (vals.length < 4) return null;
+  const single = P.start.slice(0, 7) === P.end.slice(0, 7);
+  const now = single && k.value !== null ? k.value : vals[vals.length - 1];
+  const lo = Math.min(now, ...vals), hi = Math.max(now, ...vals); if (hi === lo) return null;
+  const at = (v: number) => `${((v - lo) / (hi - lo)) * 100}%`;
+  const showRef = single && refv !== null && refv !== undefined && refv >= lo && refv <= hi;
+  return (
+    <div className="pr-barre" role="img" aria-label={`${single ? 'This period' : 'Latest month'}: ${fmtK(now, k.format)}. Lowest month ${fmtK(lo, k.format)}, highest ${fmtK(hi, k.format)}, over ${vals.length} months.`}>
+      <div className="trk"><u style={{ width: at(now) }} />{showRef && <s style={{ left: at(refv) }} />}<i style={{ left: at(now) }} /></div>
+      {ends && <div className="ends" aria-hidden="true"><span>{fmtK(lo, k.format)}</span><span>{fmtK(hi, k.format)}</span></div>}
+    </div>
+  );
+}
+function KpiCard({ k, base, P }: { k: Kpi; base: Base; P: ReportPeriod }) {
   const vals = k.series.filter((v): v is number => v !== null);
-  const t = tone(k, k.chg);
-  const ref = base === 'prev' ? k.prev : base === 'ytd' ? k.ytd : k.ly;
+  const refv = base === 'prev' ? k.prev : base === 'ytd' ? k.ytd : k.ly;
+  const lab = base === 'prev' ? P.prevLabel : base === 'ytd' ? P.ytdLabel : P.lyLabel;
   const d = useRD();
   const single = P.start.slice(0, 7) === P.end.slice(0, 7);
   const last = k.series[k.series.length - 1];
   const ctx = vals.length > 3 && last !== null && last !== undefined ? context(vals, k, single, k.series.every((x) => x !== null) ? P.seriesLabels : []) : null;
   return (
-    <div className={clsx('epr-kpi epr-rv', big && 'big')} style={{ transitionDelay: `${i * 45}ms` }} title={`${k.description}${d ? ' — click for the records behind this number' : ''}`} {...clickable(d ? () => d.kpi(k) : undefined)}>
-      <div className="epr-kpi-l">{k.label}</div>
-      <div className="epr-kpi-v">{k.value === null ? '—' : <CountUp value={k.value} format={(n) => fmtK(n, k.format)} />}</div>
-      <div className="epr-kpi-cmp"><Delta k={k} base={base} P={P} /><span className="epr-kpi-ref">from <b>{fmtK(ref, k.format)}</b></span></div>
-      {ctx && <div className={clsx('epr-kpi-ctx', ctx.t)}>{ctx.text}</div>}
-      {vals.length > 2 && <div className="epr-kpi-spark"><Sparkline values={vals} height={28} color={t > 0 ? 'var(--epr-good)' : t < 0 ? 'var(--epr-bad)' : 'var(--accent)'} format={(n) => fmtK(n, k.format)} /></div>}
+    <div className={clsx('epr-kpi kpi-card', d && 'is-link')} title={[k.description, ctx?.text].filter(Boolean).join(' — ')} {...clickable(d ? () => d.kpi(k) : undefined)}>
+      <div className="kpi-top"><span className="kpi-label epr-kpi-l">{k.label}</span><Delta k={k} base={base} /></div>
+      <div className="kpi-value">{k.value === null ? '—' : IS_PDF ? fmtK(k.value, k.format) : <CountUp value={k.value} format={(n) => fmtK(n, k.format)} />}</div>
+      <div className="kpi-cmp"><span>{fmtK(refv, k.format)} in {lab}</span></div>
+      <div className="kpi-spark"><Barre k={k} P={P} refv={refv} /></div>
     </div>
   );
 }
@@ -429,19 +501,17 @@ function Words({ text, live }: { text: string; live?: boolean }) {
   return <span className="epr-words" aria-label={text}>{text.split(/(\s+)/).map((w, i) => (/\s+/.test(w) ? w : <span key={i} aria-hidden style={{ animationDelay: `${Math.min(i, 120) * 18}ms` }}>{w}</span>))}</span>;
 }
 const sentences = (t: string) => t.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+(?=[A-Z₹0-9"“(])/).filter(Boolean);
-function Note({ text, loading, part, id, label = 'What this tells us' }: { text?: string; loading?: boolean; part: string; id: string; label?: string }) {
-  const e = useEdit();
+function Note({ text, loading, part, id }: { text?: string; loading?: boolean; part: string; id: string }) {
+  const e = useEdit(); const [more, setMore] = useState(IS_PDF);
   if (loading && !text) return <div className="epr-note"><Shimmer lines={2} /></div>;
   if (!text && !e?.on) return null;
+  if (e?.on) return <div className="epr-note"><Ed as="p" part={part} path={['notes', id]} value={text} placeholder="Shows: … | Why it matters: … | Action: …" /></div>;
   const parts = (text ?? '').split(/\s*\|\s*/).map((x) => x.match(/^(Shows|Why it matters|Action)\s*:\s*(.*)$/i)).filter(Boolean) as RegExpMatchArray[];
-  const [lead, ...rest] = sentences(text ?? '');
-  const rows = parts.length >= 2 ? parts.map((m) => ({ k: m[1], v: m[2] })) : [{ k: 'Shows', v: lead ?? '' }, ...(rest.length ? [{ k: 'Why it matters', v: rest.join(' ') }] : [])];
+  const [lead, ...rest] = parts.length >= 2 ? parts.map((m) => (/action/i.test(m[1]) ? `Action: ${m[2]}` : m[2])) : sentences(text ?? '');
   return (
     <div className="epr-note">
-      <div className="epr-note-h"><Lightbulb size={12} />{label}</div>
-      {e?.on ? <Ed as="p" className="epr-note-lead" part={part} path={['notes', id]} value={text} placeholder="Shows: … | Why it matters: … | Action: …" /> : (
-        <dl className="epr-note-grid">{rows.map((x) => <div key={x.k} className={clsx('epr-note-row', /action/i.test(x.k) && 'act')}><dt>{x.k}</dt><dd>{x.v}</dd></div>)}</dl>
-      )}
+      <p><b>{lead}</b><span className={clsx(!more && 'pr-later')}> {rest.join(' ')}</span></p>
+      {rest.length > 0 && !IS_PDF && <button className="pr-more no-print" aria-expanded={more} onClick={() => setMore((x) => !x)}>{more ? 'Less' : 'More'}</button>}
     </div>
   );
 }
@@ -463,10 +533,10 @@ function Prose({ text, part, live }: { text?: string; part: string; live?: boole
   const paras = shape(text ?? '');
   return <>{paras.map((p, i) => <p key={i} className={i === 0 ? 'lead' : ''}><Words text={p} live={live && i === 0} /></p>)}</>;
 }
-function ChartCard({ c, note, loading, part, h = 300, i = 0 }: { c: Chart; note?: string; loading?: boolean; part: string; h?: number; i?: number }) {
+function ChartCard({ c, note, loading, part, h = 280 }: { c: Chart; note?: string; loading?: boolean; part: string; h?: number }) {
   return (
-    <figure className="epr-card epr-rv" style={{ transitionDelay: `${i * 60}ms` }}>
-      <figcaption className="epr-card-h"><span className="epr-card-t">{c.title}</span><span className="epr-card-tag">Click any point to drill in</span></figcaption>
+    <figure className="epr-card">
+      <figcaption className="epr-card-h"><span className="epr-card-t">{c.title}</span></figcaption>
       <InteractiveChart result={c.result} chart={c.chart} seriesBy={c.seriesBy} y={c.y} height={h} minimal />
       <Note text={note} loading={loading} part={part} id={c.id} />
     </figure>
@@ -482,7 +552,7 @@ function TrainerChanges({ t, note, loading, part }: { t: Table; note?: string; l
   const cnt = (re: RegExp) => rows.filter((r) => re.test(String(r.verdict))).length;
   const M: [string, string, Format, boolean][] = [['classes', 'Classes', 'number', true], ['avg', 'Avg attendance', 'decimal', true], ['fill', 'Fill', 'percent', true], ['rev', 'Revenue / class', 'currency', true], ['empty', 'Empty classes', 'percent', false], ['showup', 'Show-up', 'percent', true], ['lcr', 'Late cancels', 'percent', false]];
   return (
-    <div className="epr-card epr-card-wide epr-rv epr-tch">
+    <div className="epr-card epr-card-wide epr-tch">
       <div className="epr-card-h"><span className="epr-card-t">{t.title}</span><span className="epr-card-tag">{rows.length} changes · <b className="g">{cnt(/improvement|Good/)} good</b> · <b className="b">{cnt(/Weaker|Poor/)} weaker</b> · {cnt(/Neutral|early/)} neutral / early</span></div>
       <div className="epr-tch-list">{shown.map((r, i) => { const [from, to] = String(r.change).split(' → '); return (
         <div key={i} className="epr-tch-row">
@@ -507,7 +577,7 @@ function TrainerFormat({ t, note, loading, part }: { t: Table; note?: string; lo
   const trainers = [...byT.keys()].sort((a, b) => [...byT.get(b)!.values()].reduce((x, r) => x + Number(r.classes ?? 0), 0) - [...byT.get(a)!.values()].reduce((x, r) => x + Number(r.classes ?? 0), 0));
   const avgs = rows.map((r) => Number(r.class_average)).filter((x) => isFinite(x)); const lo = Math.min(...avgs), hi = Math.max(...avgs);
   return (
-    <div className="epr-card epr-card-wide epr-rv">
+    <div className="epr-card epr-card-wide">
       <div className="epr-card-h"><span className="epr-card-t">Trainer × format</span><span className="epr-card-tag">{trainers.length} trainers · cell = avg attendance · ★ trainer's strongest format</span></div>
       <div className="epr-tf-wrap"><table className="epr-tf"><thead><tr><th>Trainer</th>{formats.map((f) => <th key={f}>{f}</th>)}<th>Total classes</th></tr></thead>
         <tbody>{trainers.map((tr) => { const m = byT.get(tr)!; const best = [...m.values()].filter((r) => Number(r.classes) >= 3).sort((a, b) => Number(b.class_average) - Number(a.class_average))[0];
@@ -522,7 +592,7 @@ function TrainerFormat({ t, note, loading, part }: { t: Table; note?: string; lo
 function Discounts({ d }: { d: NonNullable<Section['discounts']> }) {
   const tone = /^Profitable/.test(d.verdict) ? 'g' : /^(Marginal|Too early|No discounted)/.test(d.verdict) ? 'n' : 'b';
   return (
-    <div className="epr-card epr-rv epr-disc">
+    <div className="epr-card epr-disc">
       <div className="epr-card-h"><span className="epr-card-t">Discount economics</span><span className={clsx('epr-disc-v', tone)}>{d.verdict}</span></div>
       <div className="epr-disc-g">{d.kpis.map((k) => <div key={k.label}><span>{k.label}</span><b>{fmt(k.value, k.format)}</b>{k.compare !== undefined && <em>vs {fmt(k.compare ?? null, k.format)}</em>}</div>)}</div>
     </div>
@@ -533,33 +603,33 @@ function TableCard({ t, note, loading, part, rows = 10 }: { t: Table; note?: str
   if (/^Trainer × format/.test(t.title)) return <TrainerFormat t={t} note={note} loading={loading} part={part} />;
   const n = t.result.rows.length;
   return (
-    <div className="epr-card epr-card-wide epr-rv">
-      <div className="epr-card-h"><span className="epr-card-t">{t.title}</span><span className="epr-card-tag">{n} row{n === 1 ? '' : 's'} · click a value for its records</span></div>
-      <div className="epr-table"><AdvancedTable result={t.result} compact pageSize={IS_PDF ? 40 : rows} /></div>
+    <div className="epr-card epr-card-wide">
+      <div className="epr-card-h"><span className="epr-card-t">{t.title}</span><span className="epr-card-tag">{IS_PDF && n > 15 ? `First 15 of ${n} rows` : `${n} row${n === 1 ? '' : 's'}`}</span></div>
+      <div className="epr-table"><AdvancedTable result={t.result} compact pageSize={IS_PDF ? 15 : rows} /></div>
       <Note text={note ?? t.note} loading={loading} part={part} id={t.id} />
     </div>
   );
 }
-/** KPI grid that never leaves empty slots: cards are spread evenly over full rows. */
+/** Metric cards: at most eight, spread over full rows. The rest are listed under "All metrics" in the evidence. */
 function KpiGrid({ kpis, base, P }: { kpis: Kpi[]; base: Base; P: ReportPeriod }) {
-  if (!kpis.length) return null;
-  const spans = cardSpans(kpis.length);
+  const ks = kpis.filter((k) => k.value !== null).slice(0, MAX_CARDS); if (!ks.length) return null;
+  const spans = cardSpans(ks.length);
   return (
-    <div className="epr-grid-k kpi-wrap"><div className="kpi-grid">
-      {kpis.map((k, i) => <div key={k.id} className="epr-kslot" style={{ ['--s' as string]: spans[i] }}><KpiCard k={k} base={base} P={P} i={i} /></div>)}
+    <div className="kpi-wrap"><div className="kpi-grid">
+      {ks.map((k, i) => <div key={k.id} className="pr-kslot" style={{ ['--s' as string]: spans[i] }}><KpiCard k={k} base={base} P={P} /></div>)}
     </div></div>
   );
 }
 /** Full board scorecard — every headline metric against all three baselines. */
-function Scorecard({ kpis, P }: { kpis: Kpi[]; P: ReportPeriod }) {
+function Scorecard({ kpis, P, title = 'All metrics' }: { kpis: Kpi[]; P: ReportPeriod; title?: string }) {
   const cell = (k: Kpi, ref: number | null, c: number | null) => { const t = tone(k, c); return (
     <td className="ref"><span>{fmtK(ref, k.format)}</span><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{fmtDelta(c, k.format)}</em></td>
   ); };
   const status = (k: Kpi) => { const s = [k.chg, k.chgYtd, k.chgLy].map((c) => tone(k, c)).reduce<number>((a, b) => a + b, 0); return s >= 2 ? 'good' : s <= -2 ? 'bad' : 'mixed'; };
   const d = useRD();
   return (
-    <div className="epr-card epr-card-wide epr-rv">
-      <div className="epr-card-h"><span className="epr-card-ic"><Target size={13} /></span><span className="epr-card-t">Executive scorecard</span><span className="epr-card-tag">{kpis.length} metrics · 3 baselines</span></div>
+    <div className="epr-card epr-card-wide">
+      <div className="epr-card-h"><span className="epr-card-t">{title}</span><span className="epr-card-tag">{kpis.length} metrics</span></div>
       <div className="epr-score-wrap"><table className="epr-score">
         <thead><tr><th className="m">Metric</th><th>{P.label}</th><th>vs {P.prevLabel}</th><th>vs {P.ytdLabel}</th><th>vs {P.lyLabel}</th><th className="tr">Trend</th><th>Status</th></tr></thead>
         <tbody>{kpis.map((k) => { const vals = k.series.filter((v): v is number => v !== null); const st = status(k); return (
@@ -578,8 +648,8 @@ function Scorecard({ kpis, P }: { kpis: Kpi[]; P: ReportPeriod }) {
 function Funnel({ f }: { f: { title: string; steps: { label: string; value: number | null }[] } }) {
   const max = Math.max(...f.steps.map((s) => s.value ?? 0), 1);
   return (
-    <div className="epr-card epr-rv">
-      <div className="epr-card-h"><Filter size={14} />{f.title}</div>
+    <div className="epr-card">
+      <div className="epr-card-h"><span className="epr-card-t">{f.title}</span></div>
       <div className="epr-funnel">{f.steps.map((s, i) => {
         const prev = i ? f.steps[i - 1].value : null; const rate = prev && s.value !== null ? s.value / prev : null;
         return (
@@ -597,8 +667,8 @@ function Heat({ hm }: { hm: NonNullable<Section['heatmap']> }) {
   const vals = Object.values(hm.cells).map((c) => c.fill).filter((v): v is number => v !== null);
   const max = Math.max(...vals, 0.01);
   return (
-    <div className="epr-card epr-rv epr-heat-card">
-      <div className="epr-card-h"><CalendarRange size={14} />Fill rate by weekday & hour</div>
+    <div className="epr-card epr-heat-card">
+      <div className="epr-card-h"><span className="epr-card-t">Fill rate by weekday and hour</span><span className="epr-card-tag">% of capacity</span></div>
       <div className="epr-heat-wrap"><table className="epr-heat"><thead><tr><th />{hm.cols.map((c) => <th key={c}>{c}</th>)}</tr></thead>
         <tbody>{hm.rows.map((r) => <tr key={r}><th>{r.slice(0, 3)}</th>{hm.cols.map((c) => { const cell = hm.cells[`${r}|${c}`]; if (!cell || cell.fill === null) return <td key={c} className="empty" />; const a = cell.fill / max;
           return <td key={c} {...clickable(d ? () => d.slice('fill_rate', [{ dimension: 'day_of_week', op: 'in', values: [r] }, { dimension: 'hour', op: 'in', values: [c] }], [r, c], cell.fill) : undefined)} title={`${r} ${c}: ${(cell.fill * 100).toFixed(0)}% fill · ${cell.classes} classes`} style={{ background: `color-mix(in srgb, var(--accent) ${Math.round(8 + a * 82)}%, transparent)`, color: a > 0.55 ? '#fff' : undefined }}>{Math.round(cell.fill * 100)}</td>; })}</tr>)}</tbody></table></div>
@@ -623,8 +693,8 @@ function TopBottom({ lists }: { lists: List[] }) {
   const items = side === 'top' ? l.top : l.bottom;
   const max = Math.max(...items.map((x) => Math.abs(x.value ?? 0)), 1e-9);
   return (
-    <div className="epr-card epr-rv epr-tb">
-      <div className="epr-card-h"><Trophy size={14} />Top & bottom performers</div>
+    <div className="epr-card epr-tb">
+      <div className="epr-card-h"><span className="epr-card-t">Top and bottom performers</span></div>
       <div className="epr-tb-ctrl">
         <div className="epr-seg">{lists.map((x, j) => <button key={x.id} className={clsx(j === i && 'on')} onClick={() => setI(j)}>{x.title}</button>)}</div>
         <div className="epr-seg sm"><button className={clsx(side === 'top' && 'on')} onClick={() => setSide('top')}><TrendingUp size={12} />Top 5</button><button className={clsx(side === 'bottom' && 'on')} onClick={() => setSide('bottom')}><TrendingDown size={12} />Bottom 5</button></div>
@@ -640,51 +710,32 @@ function TopBottom({ lists }: { lists: List[] }) {
     </div>
   );
 }
-/** Biggest movers across the scorecard — what improved and what slipped, ranked by size of the move. */
-function Signals({ kpis, base, P }: { kpis: Kpi[]; base: Base; P: ReportPeriod }) {
-  const d = useRD();
-  const chg = (k: Kpi) => (base === 'prev' ? k.chg : base === 'ytd' ? k.chgYtd : k.chgLy);
-  const scored = kpis.filter((k) => chg(k) !== null && k.higherIsBetter !== undefined).map((k) => ({ k, t: tone(k, chg(k)), m: Math.abs(chg(k)!) }));
-  const up = scored.filter((x) => x.t > 0).sort((a, b) => b.m - a.m).slice(0, 4);
-  const down = scored.filter((x) => x.t < 0).sort((a, b) => b.m - a.m).slice(0, 4);
-  const all = kpis.length; const onTrack = scored.filter((x) => x.t > 0).length; const atRisk = scored.filter((x) => x.t < 0).length;
-  const lab = base === 'prev' ? P.prevLabel : base === 'ytd' ? P.ytdLabel : P.lyLabel;
-  if (!up.length && !down.length) return null;
-  const Row = ({ x }: { x: (typeof scored)[number] }) => (
-    <li {...clickable(d ? () => d.kpi(x.k) : undefined)}><span className="n">{x.k.label}</span><span className="v">{fmtK(x.k.value, x.k.format)}</span><span className={clsx('c', x.t > 0 ? 'good' : 'bad')}>{fmtDelta(chg(x.k), x.k.format)}</span></li>
-  );
-  return (
-    <div className="epr-signals epr-rv">
-      <div className="epr-signals-sum">
-        <div className="epr-eyebrow">Momentum vs {lab}</div>
-        <div className="epr-signals-bar" aria-hidden><i className="good" style={{ flex: onTrack }} /><i className="flat" style={{ flex: Math.max(0, all - onTrack - atRisk) }} /><i className="bad" style={{ flex: atRisk }} /></div>
-        <p><b>{onTrack}</b> of {all} metrics improving · <b>{atRisk}</b> slipping · {Math.max(0, all - onTrack - atRisk)} steady or without a direction</p>
-      </div>
-      <div className="epr-signals-col"><h4><TrendingUp size={13} />Strongest gains</h4><ul>{up.map((x) => <Row key={x.k.id} x={x} />)}</ul></div>
-      <div className="epr-signals-col"><h4><TrendingDown size={13} />Biggest slips</h4>{down.length ? <ul>{down.map((x) => <Row key={x.k.id} x={x} />)}</ul> : <p className="epr-small">Nothing slipped against this baseline.</p>}</div>
-    </div>
-  );
-}
+/** Actions as a compact list: what, who and by when. The reasoning opens on click. */
 function Recs({ recs, part }: { recs: Rec[]; part: string }) {
-  if (!recs.length) return null;
-  return <div className="epr-recs">{recs.map((r, i) => (
-    <div key={i} className={clsx('epr-rec epr-rv', r.priority)} style={{ transitionDelay: `${i * 70}ms` }}>
-      <div className="epr-rec-top"><span className="epr-rec-n">{String(i + 1).padStart(2, '0')}</span><span className={clsx('pri', r.priority)}>{r.priority} priority</span></div>
-      <Ed as="div" className="epr-rec-t" part={part} path={['recommendations', i, 'title']} value={r.title} />
-      <Ed as="p" part={part} path={['recommendations', i, 'detail']} value={r.detail} />
-      <dl className="epr-rec-meta">
-        <div><dt>Owner</dt><dd><Ed part={part} path={['recommendations', i, 'owner']} value={normaliseOwner(r.owner)} /></dd></div>
-        {r.timeline && <div><dt>When</dt><dd><Ed part={part} path={['recommendations', i, 'timeline']} value={r.timeline} /></dd></div>}
-        {r.kpi && <div className="w"><dt>Measure</dt><dd><Ed part={part} path={['recommendations', i, 'kpi']} value={r.kpi} /></dd></div>}
-        {r.impact && <div className="w"><dt>Impact</dt><dd><Ed part={part} path={['recommendations', i, 'impact']} value={r.impact} /></dd></div>}
-      </dl>
-    </div>
-  ))}</div>;
+  const e = useEdit(); const [open, setOpen] = useState<number | null>(null);
+  return <ol className="pr-acts">{recs.map((r, i) => {
+    const on = open === i || IS_PDF || !!e?.on;
+    return (
+      <li key={i} className={clsx(r.priority, on && 'open')}>
+        <div className="hd" {...(e?.on || IS_PDF ? {} : { role: 'button' as const, tabIndex: 0, 'aria-expanded': on, onClick: () => setOpen(on ? null : i), onKeyDown: (ev: React.KeyboardEvent) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); setOpen(on ? null : i); } } })}>
+          <Ed as="div" className="t" part={part} path={['recommendations', i, 'title']} value={r.title} />
+          <div className="m"><span className={clsx('pr-pri', r.priority)}>{r.priority}</span><Ed part={part} path={['recommendations', i, 'owner']} value={normaliseOwner(r.owner)} /><Ed part={part} path={['recommendations', i, 'timeline']} value={r.timeline ?? WHEN[r.priority]} /></div>
+        </div>
+        <div className="bd">
+          <Ed as="p" part={part} path={['recommendations', i, 'detail']} value={r.detail} />
+          {(r.kpi || r.impact) && <dl>
+            {r.kpi && <div><dt>Measure</dt><dd><Ed part={part} path={['recommendations', i, 'kpi']} value={r.kpi} /></dd></div>}
+            {r.impact && <div><dt>Impact</dt><dd><Ed part={part} path={['recommendations', i, 'impact']} value={r.impact} /></dd></div>}
+          </dl>}
+        </div>
+      </li>
+    );
+  })}</ol>;
 }
-function List({ items, part, field, live }: { items: string[]; part: string; field: string; live?: boolean }) {
-  return <ol>{items.map((x, i) => <li key={i} style={{ animationDelay: `${i * 90}ms` }} className={clsx(live && 'epr-pop')}><Ed part={part} path={[field, i]} value={x} /></li>)}</ol>;
+function List({ items, part, field }: { items: string[]; part: string; field: string }) {
+  const e = useEdit();
+  return <ul className="pr-points">{items.map((x, i) => <li key={i}>{e?.on ? <Ed as="p" part={part} path={[field, i]} value={x} /> : <Point text={x} />}</li>)}</ul>;
 }
-
 /* ── deep set for edits ── */
 function setIn<T>(obj: T, path: Path, v: unknown): T {
   const root = structuredClone(obj ?? {}) as Record<string | number, unknown>;
@@ -789,18 +840,6 @@ export default function Review({ standalone, publicView }: { embedded?: boolean;
 
 /** Short labels for the narrow chapter rail (full names stay on the chapter headers). */
 const RAIL_SHORT: Record<string, string> = { cover: 'Cover', glance: 'Summary', sales: 'Revenue', attendance: 'Engagement', funnel: 'Acquisition', classes: 'Schedule', trainers: 'Instructors', formats: 'Formats', churn: 'Retention', closing: 'Action plan' };
-const SLIDES = [['studio-barre', 'Barre 57'], ['cycle-ride', 'powerCycle'], ['strength-kettlebell', 'Strength Lab'], ['barre-group', 'Community'], ['trainers-duo', 'Our instructors'], ['cycle-group', 'Ride together'], ['strength-lunge', 'Train strong'], ['trainers-pair', 'Coaching'], ['cycle-mono', 'In the zone']] as const;
-/** Looping photo slideshow at the foot of the chapter rail. */
-function RailSlides() {
-  const [i, setI] = useState(0);
-  useEffect(() => { const t = setInterval(() => setI((x) => (x + 1) % SLIDES.length), 4500); return () => clearInterval(t); }, []);
-  return (
-    <div className="epr-rail2-slides" aria-hidden>
-      {SLIDES.map(([f, cap], j) => <figure key={f} className={clsx(j === i && 'on')}><img src={`/brand/p57-${f}.jpg`} alt="" loading="lazy" /><figcaption>{cap}</figcaption></figure>)}
-      <div className="dots">{SLIDES.map((_, j) => <i key={j} className={clsx(j === i && 'on')} />)}</div>
-    </div>
-  );
-}
 
 /** Board-level chapter names (applied to every review, including ones generated before the rename). */
 const CHAPTER_TITLES: Record<string, string> = { sales: 'Revenue & Commercial Performance', attendance: 'Client Engagement & Attendance', funnel: 'Client Acquisition & Conversion', classes: 'Schedule & Class Utilisation', trainers: 'Instructor Performance', formats: 'Format Portfolio & Economics', churn: 'Membership Retention & Renewals' };
@@ -845,7 +884,6 @@ function ReviewDoc({ publicView }: { publicView: boolean }) {
   const [extras, setExtras] = useState<Extras>({ pins: [], notes: [] });
   const rootRef = useRef<HTMLDivElement>(null); const mainRef = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const revealRef = useReveal();
   const started = useRef<Set<string>>(new Set());
   const latestAi = useRef<AI | null>(null);
   latestAi.current = saved?.ai ?? null;
@@ -1225,13 +1263,14 @@ function ReviewDoc({ publicView }: { publicView: boolean }) {
       </div>
 
       <div className="flex min-h-0 flex-1">
-      {rv && !brief && <nav className="epr-rail2 no-print" aria-label="Chapters">{nav.map((n, i) => {
+      {rv && !brief && <nav className="pr-rail no-print" aria-label="Chapters">{nav.map((n) => {
         const part = n.id === 'cover' ? 'glance' : n.id; const ready = n.id === 'closing' ? !building : visible.has(part);
-        return <button key={n.id} disabled={!ready} onClick={() => jump(n.id)} className={clsx(active === n.id && 'on', !ready && 'wait')} aria-current={active === n.id ? 'true' : undefined}>
-          <span className="i">{busy.has(part) ? <Loader2 size={11} className="animate-spin" /> : i === 0 ? '◆' : String(i).padStart(2, '0')}</span><span className="t">{RAIL_SHORT[n.id] ?? n.title}</span></button>;
-      })}<div className="epr-rail2-prog" aria-label={`${Math.round(progress * 100)}% read`}><div className="trk"><i style={{ height: `${Math.max(2, progress * 100)}%` }} /></div><b>{Math.round(progress * 100)}<em>%</em></b></div><RailSlides /></nav>}
+        const v = rv.sections.find((x) => x.id === n.id); const vd = v?.verdict ?? ai?.sections[n.id]?.verdict;
+        return <button key={n.id} disabled={!ready} onClick={() => jump(n.id)} className={clsx(active === n.id && 'on')} aria-current={active === n.id ? 'true' : undefined} title={vd ? `${n.title}: ${vd.label}` : n.title}>
+          {RAIL_SHORT[n.id] ?? n.title}{busy.has(part) ? <Loader2 size={11} className="animate-spin" /> : vd ? <i className={VERDICT_CLS[vd.tone]} /> : null}</button>;
+      })}</nav>}
       <div ref={scroller} className="epr-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-        <div ref={(el) => { (revealRef as React.MutableRefObject<HTMLDivElement | null>).current = el; mainRef.current = el; }} className="epr-wrap relative" onClick={placeNote}>
+        <div ref={mainRef} className="epr-wrap relative" onClick={placeNote}>
           {loading && <div className="epr-loading"><Loader2 className="animate-spin" />Opening review…</div>}
           {rv && P && (
             <RMedia.Provider value={{ rid: rv.id, items: media, presenter, send: (st) => { if (rv && presenter) post({ t: 'media', ...st }); }, remote: mediaRemote }}><RNarr.Provider value={{ rid: rv.id, tracks: narr, presenter, send: (st) => { if (rv && presenter) post({ t: 'narr', ...st }); }, remote: narrRemote }}><RVideo.Provider value={{ rid: rv.id, available: vids.available, videos: vids.videos, retry: retryVideo, upload: uploadVideo, presenter, send: sendLive, remote }}><RBase.Provider value={{ base, P }}><RDrill.Provider value={drillApi}>
@@ -1239,14 +1278,13 @@ function ReviewDoc({ publicView }: { publicView: boolean }) {
               <div className="epr-main">
                 {saved?.stale && !publicView && <div className="epr-stale no-print"><AlertTriangle size={15} /><span>The studio data has been refreshed since this review was prepared, so its figures may differ from the live tabs.</span><button className="tool !h-8" onClick={refresh}><RefreshCw size={13} />Recompute on current data</button></div>}
                 {brief && !building ? <ExecBrief rv={rv} ai={ai} P={P} /> : <>
-                {visible.has('glance') && <Cover rv={rv} gl={gl} P={P} live={fresh.has('glance')} jump={jump} drill={drillApi} />}
+                {visible.has('glance') && <Cover rv={rv} ai={ai} gl={gl} P={P} jump={jump} />}
                 {visible.has('glance') && <Glance rv={rv} ai={ai} gl={gl} P={P} base={base} live={fresh.has('glance')} busy={busy.has('glance')} canAi={!!me?.aiConfigured} onRewrite={() => writePart(rv.id, 'glance', true)} jump={jump} />}
-                {rv.sections.map((s, i) => visible.has(s.id) && <ReviewSectionView key={s.id} req={publicView ? undefined : rv.request} n={i + 2} total={rv.sections.length + 2} s={s} ai={ai?.sections[s.id]} live={fresh.has(s.id)} busy={busy.has(s.id)} base={base} P={P} canAi={!!me?.aiConfigured} onRewrite={() => writePart(rv.id, s.id, true)} />)}
+                {rv.sections.map((s) => visible.has(s.id) && <ReviewSectionView key={s.id} req={publicView ? undefined : rv.request} s={s} ai={ai?.sections[s.id]} live={fresh.has(s.id)} busy={busy.has(s.id)} base={base} P={P} canAi={!!me?.aiConfigured} onRewrite={() => writePart(rv.id, s.id, true)} />)}
                 {building && <BuildConsole steps={steps} hints={hints} started={startedAt} />}
-                {!building && <Closing rv={rv} ai={ai} P={P} jump={jump} />}
-                {!building && !!saved?.definitions?.length && <Definitions defs={saved.definitions} />}
+                {!building && <Closing rv={rv} ai={ai} P={P} jump={jump} defs={saved?.definitions ?? []} />}
                 </>}
-                {!building && <div className="epr-end">End of review · {rv.scope} · {P.label}</div>}
+                {!building && <div className="epr-end">{rv.scope}, {P.label}. Prepared by {AUTHOR} on {new Date(rv.generatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}. Confidential.</div>}
               </div>
             </RDrill.Provider></RBase.Provider></RVideo.Provider></RNarr.Provider></RMedia.Provider>
           )}
@@ -1290,171 +1328,99 @@ function ReviewDoc({ publicView }: { publicView: boolean }) {
   );
 }
 
-function Cover({ rv, gl, P, live, jump, drill }: { rv: Review; gl?: GlanceAI; P: ReportPeriod; live: boolean; jump: (id: string) => void; drill: DrillApi | null }) {
-  const B = useChg();
+/** Opening: the conclusion, and where each area of the business stands. */
+function Cover({ rv, ai, gl, P, jump }: { rv: Review; ai?: AI; gl?: GlanceAI; P: ReportPeriod; jump: (id: string) => void }) {
+  const e = useEdit(); const tag = gl?.tagline && !/^executive performance review$/i.test(gl.tagline.trim()) ? gl.tagline : undefined;
   return (
-    <section id="epr-cover" data-spy className={clsx('epr-cover epr-build-in', live && 'live')}>
-      <div className="epr-cover-l">
-        <div className="epr-cover-top"><span className="p57-logo-anim"><img src={BRAND.logoOnDark} alt="Physique 57" /></span><span className="epr-cover-conf">Confidential</span></div>
-        <div className="epr-cover-mid">
-          <div className="epr-cover-eyebrow">Executive Performance Review · {P.label}</div>
-          <div className="epr-cover-rule" />
-          {gl && <Ed as="h1" part="glance" path={['headline']} value={gl.headline} />}
-          {gl && <Ed as="p" className="epr-cover-tag" part="glance" path={['tagline']} value={gl.tagline} />}
-        </div>
-        <dl className="epr-cover-meta">
-          <div><dt>Scope</dt><dd>{rv.scope}</dd></div>
-          <div><dt>Benchmarks</dt><dd>{P.prevLabel} · {P.ytdLabel} · {P.lyLabel}</dd></div>
-          <div><dt>Issued</dt><dd>{new Date(rv.generatedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</dd></div>
-        </dl>
+    <section id="epr-cover" data-spy className="pr-cover">
+      <img className="pr-cover-img" src={BRAND.photos[rv.cover.photo % BRAND.photos.length]} alt="" />
+      <div className="pr-cover-top"><img src={BRAND.logoOnDark} alt="Physique 57" /><span>{rv.scope}<br />{P.label}</span></div>
+      <div className="pr-cover-mid">
+        {gl && <Ed as="h1" part="glance" path={['headline']} value={gl.headline} />}
+        {(tag || (e?.on && gl)) && <Ed as="p" part="glance" path={['tagline']} value={gl?.tagline} />}
       </div>
-      <div className="epr-cover-r">
-        <img className="epr-cover-img" src={BRAND.photos[rv.cover.photo % BRAND.photos.length]} alt="" />
-        <div className="epr-cover-shade" />
-        <ol className="epr-cover-toc">
-          <li className="h">In this review</li>
-          <li><button onClick={() => jump('glance')}><span>01</span>At a glance</button></li>
-          {rv.sections.map((x, i) => <li key={x.id}><button onClick={() => jump(x.id)}><span>{String(i + 2).padStart(2, '0')}</span>{x.title}</button></li>)}
-        </ol>
-      </div>
-      <div className="epr-cover-kpis">{rv.cover.headlineKpis.map((k, i) => { const t = tone(k, B.chg(k)); return (
-        <div key={k.id} style={{ animationDelay: `${300 + i * 80}ms` }} {...clickable(drill ? () => drill.kpi(k) : undefined)}><span>{k.label}</span><b>{k.value === null ? '—' : <CountUp value={k.value} format={(n) => fmtK(n, k.format)} />}</b><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{t > 0 ? '▲' : t < 0 ? '▼' : '•'} {fmtDelta(B.chg(k), k.format)} <i>vs {B.label}</i></em></div>
-      ); })}</div>
-      <div className="epr-cover-foot">Figures computed from synced studio data{rv.dataThrough?.sales ? ` (sales through ${rv.dataThrough.sales})` : ''} · Prepared by {AUTHOR} · Ref {rv.id.slice(0, 8).toUpperCase()}</div>
+      <div className="pr-stand" style={{ ['--n' as string]: rv.sections.length }}>{rv.sections.map((s) => { const v = s.verdict ?? ai?.sections[s.id]?.verdict; return (
+        <button key={s.id} className={v ? VERDICT_CLS[v.tone] : 'flat'} onClick={() => jump(s.id)} title={v?.why}><b>{RAIL_SHORT[s.id] ?? s.title}</b><span>{v?.label ?? 'Not rated'}</span></button>); })}</div>
     </section>
   );
 }
 
 function Glance({ rv, ai, gl, P, base, live, busy, canAi, onRewrite, jump }: { rv: Review; ai?: AI; gl?: GlanceAI; P: ReportPeriod; base: Base; live: boolean; busy: boolean; canAi: boolean; onRewrite: () => void; jump: (id: string) => void }) {
-  const B = useChg();
+  const B = useChg(); const e = useEdit();
+  const names = rv.sections.flatMap((s) => [chTitle(s), s.title]);
+  // the written conclusions; lines that only restate an area's verdict are left to the area table below
+  const own = (gl?.takeaways ?? []).filter((t) => !names.some((n) => t.startsWith(n)));
+  const points = unsaid(own.length >= 2 ? own : [...own, ...(gl?.insights ?? [])], [gl?.headline]).slice(0, 6);
+  const cards = [...rv.glance.cards, ...rv.scorecard.filter((k) => !rv.glance.cards.some((c) => c.id === k.id))];
+  const note = (id: string) => gl?.notes[id] ?? rv.glance.notes[id];
+  const panels: PanelDef[] = [
+    ...(rv.scorecard?.length ? [{ id: 'score', title: 'All metrics', node: <Scorecard kpis={rv.scorecard} P={P} title="Executive scorecard" /> }] : []),
+    ...(rv.studios && rv.studios.result.rows.length > 1 ? [{ id: 'studios', title: 'Studios', node: <TableCard t={{ ...rv.studios, title: rv.studios.title || 'Studio comparison' }} part="glance" note={rv.studios.note} /> }] : []),
+    ...(rv.glance.lists.length ? [{ id: 'tb', title: 'Top and bottom', node: <TopBottom lists={rv.glance.lists} /> }] : []),
+    ...rv.glance.tables.filter((t) => !rv.studios || t.title !== rv.studios.title).slice(0, 4).map((t) => ({ id: t.id, title: t.title, node: <TableCard t={t} part="glance" note={note(t.id)} /> })),
+    ...rv.glance.charts.slice(2, 3).map((c) => ({ id: c.id, title: c.title, lazy: true, node: <ChartCard c={c} part="glance" note={note(c.id)} h={340} /> })),
+    ...(gl ? [{ id: 'text', title: 'Full commentary', node: <Commentary part="glance" ai={gl} live={live} shown={points} /> }] : []),
+  ];
   return (
-    <section id="epr-glance" data-spy className="epr-sec epr-build-in">
-      <SectionHead n={1} total={rv.sections.length + 2} kicker="Overview" title={GLANCE_TITLE} lead={`${rv.scope} · ${P.label} — every key metric and finding from the sections that follow.`} right={<PartActions ai={gl} busy={busy} canAi={canAi} onRewrite={onRewrite} />} stats={[...rv.glance.cards, ...rv.scorecard.filter((k) => !rv.glance.cards.some((c) => c.id === k.id))]} vid="glance" />
-      <Sub n="1.1" title="Executive summary" />
-      <Takeaways items={gl?.takeaways} title="What leadership needs to know" verify={gl?.verification} />
-      <Analysis part="glance" ai={gl} live={live} label="Executive summary" fallback={[]} />
-      <Sub n="1.2" full title="Headline numbers" note="Click any number for the records behind it" />
-      <KpiGrid kpis={rv.glance.cards} base={base} P={P} />
-      {rv.scorecard?.length > 0 && <Signals kpis={rv.scorecard} base={base} P={P} />}
-      <Sub n="1.3" full title="Chapter by chapter" />
-      <div className="epr-highlights epr-full">{rv.sections.map((s, i) => {
-        const h = gl?.highlights.find((x) => x.section === s.id)?.text ?? ai?.sections[s.id]?.headline ?? s.ruleFindings[0];
-        const hi = gl?.highlights.findIndex((x) => x.section === s.id) ?? -1;
-        const k = s.kpis[0]; const t = k ? tone(k, B.chg(k)) : 0;
-        return (
-          <div key={s.id} className={clsx('epr-hl epr-rv', t > 0 ? 'good' : t < 0 ? 'bad' : 'flat')} style={{ transitionDelay: `${i * 60}ms` }} {...clickable(() => jump(s.id))}>
-            <div className="epr-hl-head"><span className="n">{String(i + 2).padStart(2, '0')}</span><div className="t">{chTitle(s)} <VerdictChip v={s.verdict ?? ai?.sections[s.id]?.verdict} /></div><span className="st" title={k ? `Based on ${k.label} vs ${B.label}` : undefined}>{k ? `${k.label} ${t > 0 ? 'improving' : t < 0 ? 'slipping' : 'steady'}` : 'Steady'}</span></div>
-            {k && <div className="epr-hl-k"><b>{fmtK(k.value, k.format)}</b><span>{k.label}</span><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{fmtDelta(B.chg(k), k.format)} vs {B.label}</em></div>}
-            {hi >= 0 ? <Ed as="p" part="glance" path={['highlights', hi, 'text']} value={h} /> : <p>{h ?? '…'}</p>}
-            <span className="go">Read chapter <ArrowRight size={12} /></span>
-          </div>
-        );
-      })}</div>
-      {!!gl?.watch?.length && <div className="epr-watch epr-rv"><AlertTriangle size={15} /><div><b>Watch-outs</b><ul>{gl.watch.map((w, i) => <li key={i}><Ed part="glance" path={['watch', i]} value={w} /></li>)}</ul></div></div>}
-      <ChapterNotes sec="glance" />
-      <div className="epr-detail"><Sub n="1.4" title="In detail" /></div>
-      <div className="epr-detail epr-grid-2">{rv.glance.charts.slice(0, 2).map((c, i) => <ChartCard key={c.id} c={c} i={i} part="glance" note={gl?.notes[c.id] ?? rv.glance.notes[c.id]} />)}</div>
-      <div className="epr-detail epr-grid-2">
-        {rv.glance.lists.length > 0 && <TopBottom lists={rv.glance.lists} />}
-        {rv.glance.charts[2] && <ChartCard c={rv.glance.charts[2]} part="glance" note={gl?.notes[rv.glance.charts[2].id] ?? rv.glance.notes[rv.glance.charts[2].id]} />}
+    <section id="epr-glance" data-spy className="epr-sec">
+      <SectionHead title={GLANCE_TITLE} part="glance" right={<><VerifyTag v={gl?.verification} /><PartActions ai={gl} busy={busy} canAi={canAi} onRewrite={onRewrite} /></>} />
+      <div className="pr-two">
+        <div><Head title="What leadership needs to know" />{gl ? <Points items={points} n={4} /> : <Shimmer lines={5} />}</div>
+        {!!gl?.watch?.length && <div className="pr-watch"><Head title="Watch next" />{e?.on ? <List items={gl.watch} part="glance" field="watch" /> : <Points items={gl.watch} n={3} />}</div>}
       </div>
-      {rv.scorecard?.length > 0 && <div className="epr-detail"><Scorecard kpis={rv.scorecard} P={P} /></div>}
-      <div className="epr-detail epr-grid-1">{rv.glance.tables.slice(0, 4).map((t) => <TableCard key={t.id} t={t} part="glance" note={gl?.notes[t.id] ?? rv.glance.notes[t.id]} />)}</div>
-      {rv.studios && rv.studios.result.rows.length > 1 && <div className="epr-detail"><TableCard t={{ ...rv.studios, title: rv.studios.title || 'Studio comparison' }} part="glance" note={rv.studios.note} /></div>}
-      <DataIntegrity rv={rv} />
-      <Pins part="glance" n="1.+" />
+      <div className="pr-block"><KpiGrid kpis={cards} base={base} P={P} />
+        <p className="pr-key"><span className="pr-barre" aria-hidden="true"><span className="trk"><s style={{ left: '34%' }} /><i style={{ left: '68%' }} /></span></span>Each line runs from the lowest to the highest month since {P.seriesLabels[0] ?? 'the first month shown'}. The dot is {P.start.slice(0, 7) === P.end.slice(0, 7) ? P.label : 'the latest month'}, the tick is {B.label}.</p></div>
+      <div className="pr-block"><Head title="Where each area stands" note={`Compared with ${B.label}`} />
+        <div className="pr-areas-w"><table className="pr-areas"><thead><tr><th>Area</th><th>Verdict</th><th>Lead metric</th><th>What happened</th></tr></thead><tbody>{rv.sections.map((s) => {
+          const hi = gl?.highlights.findIndex((x) => x.section === s.id) ?? -1;
+          const said = (hi >= 0 ? gl!.highlights[hi].text : undefined) ?? ai?.sections[s.id]?.headline ?? s.ruleFindings[0] ?? ''; const k = s.kpis[0];
+          // prefer a point the summary above has not already made
+          const h = e?.on ? said : unsaid([said, ...(ai?.sections[s.id]?.takeaways ?? []), ...s.ruleFindings], points)[0] ?? said;
+          return (
+            <tr key={s.id} {...clickable(e?.on ? undefined : () => jump(s.id))}>
+              <th scope="row">{chTitle(s)}</th><td><VerdictChip v={s.verdict ?? ai?.sections[s.id]?.verdict} /></td>
+              <td className="k">{k && <><b>{fmtK(k.value, k.format)}</b> <Delta k={k} base={base} /><span>{k.label}</span></>}</td>
+              <td>{hi >= 0 && e?.on ? <Ed as="p" part="glance" path={['highlights', hi, 'text']} value={h} /> : <p>{sentences(h ?? '')[0]}</p>}</td>
+            </tr>);
+        })}</tbody></table></div></div>
+      {rv.glance.charts.length > 0 && <div className="pr-charts">{rv.glance.charts.slice(0, 2).map((c) => <ChartCard key={c.id} c={c} part="glance" note={note(c.id)} />)}</div>}
+      <ChapterNotes sec="glance" />
+      <Evidence part="glance" panels={panels} />
+      <Pins part="glance" />
     </section>
   );
 }
 
-/** Summary + insights block — the AI's analysis, styled as an analyst's note. */
-function Analysis({ part, ai, live, label, fallback }: { part: string; ai?: { summary: string; insights: string[]; model?: string; source: string }; live: boolean; label: string; fallback: string[] }) {
-  const ins = ai ? (ai.insights.length ? ai.insights : fallback) : [];
-  const words = ai?.summary ? ai.summary.split(/\s+/).length : 0;
-  const exec = part === 'glance';
+/** The written analysis in full, minus anything already shown above it. */
+function Commentary({ part, ai, live, shown }: { part: string; ai: { summary: string; insights: string[]; findings?: string[] }; live: boolean; shown: string[] }) {
+  const e = useEdit(); const seen = [...shown, ai.summary];
+  const ins = e?.on ? ai.insights : unsaid(ai.insights, seen); const fin = e?.on ? ai.findings ?? [] : unsaid(ai.findings ?? [], [...seen, ...ins]);
   return (
-    <div className={clsx('epr-analysis epr-rv', exec && 'exec')}>
-      <div className="epr-sum">
-        <aside className="epr-sum-side">
-          <div className="epr-sum-mark" aria-hidden>{exec ? <Sparkles size={16} /> : <BookOpenText size={16} />}</div>
-          <div className="epr-sum-label">{label}</div>
-          {ai && <dl>
-            <div><dt>Author</dt><dd>{AUTHOR}</dd></div>
-            {words > 0 && <div><dt>Reading time</dt><dd>{Math.max(1, Math.round(words / 220))} min · {words} words</dd></div>}
-            {ins.length > 0 && <div><dt>Insights</dt><dd>{ins.length} below</dd></div>}
-          </dl>}
-        </aside>
-        <div className="epr-prose"><Prose text={ai?.summary} part={part} live={live} /></div>
-      </div>
-      <aside className="epr-insights">
-        <div className="epr-analysis-h"><Lightbulb size={13} /><span>Key insights</span></div>
-        {ai ? <List items={ins} part={part} field="insights" live={live} /> : <Shimmer lines={5} />}
-      </aside>
+    <div className="epr-card pr-comm">
+      <div className="epr-card-h"><span className="epr-card-t">Full commentary</span></div>
+      <div className="epr-sum epr-prose"><Prose text={ai.summary} part={part} live={live} /></div>
+      {ins.length > 0 && <><h4>Insights</h4><List items={ins} part={part} field="insights" /></>}
+      {fin.length > 0 && <><h4>Findings</h4><List items={fin} part={part} field="findings" /></>}
     </div>
   );
 }
 
-/** Hero card count: a full 10-card grid (2 × 5) when there are enough metrics, else a 6-card row. */
-const heroPick = (k: Kpi[]) => (k.length >= 10 ? k.slice(0, 10) : k.slice(0, 6));
-function HeroSpark({ values, tone: t }: { values?: (number | null)[]; tone: number }) {
-  const v = (values ?? []).filter((x): x is number => x !== null && isFinite(x)); if (v.length < 2) return <svg className="epr-hspark" />;
-  // robust scale: clamp to 10th–90th percentile so one outlier doesn't flatten the trend
-  const srt = [...v].sort((a, b) => a - b); const q = (p: number) => srt[Math.min(srt.length - 1, Math.max(0, Math.round(p * (srt.length - 1))))];
-  const lo0 = q(0.1), hi0 = q(0.9), pad = (hi0 - lo0) * 0.25 || Math.abs(hi0) * 0.05 || 1; const lo = lo0 - pad, hi = hi0 + pad, r = hi - lo; const W = 100, H = 30;
-  for (let i = 0; i < v.length; i++) v[i] = Math.min(hi, Math.max(lo, v[i]));
-  const pts = v.map((x, i) => `${(i / (v.length - 1)) * W},${H - 2 - ((x - lo) / r) * (H - 4)}`);
-  const c = t > 0 ? 'var(--epr-good)' : t < 0 ? 'var(--epr-bad)' : 'var(--accent)';
-  return <svg className="epr-hspark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden><polygon points={`0,${H} ${pts.join(' ')} ${W},${H}`} fill={c} opacity=".12" /><polyline points={pts.join(' ')} fill="none" stroke={c} strokeWidth="1.6" vectorEffect="non-scaling-stroke" /></svg>;
-}
-/** Decorative line-art motif for each chapter hero (illustration, not data). */
-function HeroArt({ id }: { id: string }) {
-  const g = `epr-art-${id}`;
-  const motif: Record<string, ReactNode> = {
-    glance: <>{[0, 30, 60, 90, 120, 150].map((r) => <ellipse key={r} cx="150" cy="110" rx="92" ry="34" transform={`rotate(${r} 150 110)`} />)}<circle cx="150" cy="110" r="10" className="f" /></>,
-    sales: <>{[0, 1, 2, 3, 4].map((i) => <rect key={i} x={52 + i * 42} y={170 - (i + 1) * 26} width="26" height={(i + 1) * 26} rx="6" />)}<path d="M40 150 C 110 120, 170 90, 262 30" className="a" /><circle cx="262" cy="30" r="6" className="f" /></>,
-    attendance: <>{[18, 38, 58, 78, 98].map((r) => <circle key={r} cx="150" cy="110" r={r} className="p" style={{ animationDelay: `${r * 18}ms` }} />)}<circle cx="150" cy="110" r="7" className="f" /></>,
-    funnel: <>{[0, 1, 2, 3, 4].map((i) => <ellipse key={i} cx="150" cy={30 + i * 38} rx={110 - i * 22} ry={14 - i * 2} />)}<path d="M150 182 L150 210" className="a" /><circle cx="150" cy="212" r="5" className="f" /></>,
-    classes: <>{Array.from({ length: 28 }, (_, i) => <rect key={i} x={46 + (i % 7) * 31} y={34 + Math.floor(i / 7) * 40} width="22" height="26" rx="6" className={[3, 9, 12, 17, 22, 26].includes(i) ? 'f' : ''} />)}</>,
-    trainers: <>{[0, 1, 2].map((i) => <g key={i} transform={`translate(${70 + i * 80} ${i === 1 ? 20 : 40})`}><circle cx="0" cy="30" r="18" /><path d="M-34 140 C -34 80, 34 80, 34 140" /></g>)}<path d="M40 190 H 260" className="a" /></>,
-    formats: <><circle cx="115" cy="90" r="58" /><circle cx="185" cy="90" r="58" /><circle cx="150" cy="148" r="58" /><circle cx="150" cy="110" r="6" className="f" /></>,
-    churn: <><path d="M80 110 A 70 70 0 1 1 150 180" className="a" /><path d="M150 180 l -14 -10 M150 180 l -12 12" className="a" /><circle cx="150" cy="110" r="38" /><circle cx="150" cy="110" r="6" className="f" /></>,
-    closing: <><path d="M60 180 L 150 40 L 240 180 Z" /><path d="M105 110 H 195" /><path d="M150 40 V 12" className="a" /><path d="M150 12 h 34 l -8 9 l 8 9 h -34" className="f" /></>,
-  };
+/** Chapter opener: title, verdict and the one-line conclusion. */
+function SectionHead({ title, right, part, lead, verdict, headline }: { title: string; right?: ReactNode; part?: string; lead?: string; verdict?: Verdict; headline?: ReactNode }) {
+  const e = useEdit();
   return (
-    <svg className="epr-hero-art" viewBox="0 0 300 220" aria-hidden>
-      <defs><linearGradient id={g} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="var(--accent)" /><stop offset="1" stopColor="var(--accent-2)" /></linearGradient></defs>
-      <g stroke={`url(#${g})`} fill="none" strokeWidth="1.6" style={{ ['--art' as string]: `url(#${g})` }}>{motif[id] ?? motif.glance}</g>
-    </svg>
-  );
-}
-/** Chapter opener: every chapter starts with a hero — number, title, intro, the headline and its three key numbers. */
-function SectionHead({ n, total, kicker, title, lead, right, part, headline, stats = [], vid }: { n: number; total: number; kicker: string; title: string; lead: string; right?: ReactNode; part?: string; headline?: ReactNode; stats?: Kpi[]; vid?: string }) {
-  const d = useRD(); const B = useChg();
-  return (
-    <header className="epr-hero"><div className="epr-hero-bg" aria-hidden /><HeroArt id={vid ?? 'closing'} />
-      <div className="epr-hero-top">
-        <span className="epr-hero-ch">Chapter {String(n).padStart(2, '0')}<i>/ {String(total).padStart(2, '0')}</i></span>
-        <span className="epr-hero-kick">{kicker}</span>
-        <NarrIcon sec={vid ?? 'closing'} />
-        {vid === 'glance' && <><VideoExplainer part="glance" title={title} /><MediaButton /><NarrationPlayer /></>}
-        {right}
+    <header className="pr-sh">
+      <div className="pr-sh-top">
+        {part && part !== 'glance' ? <Ed as="h2" part={part} path={['title']} value={title} /> : <h2>{title}</h2>}
+        <VerdictChip v={verdict} />
+        <NarrIcon sec={part ?? 'closing'} />
+        <span className="r">{part === 'glance' && <><VideoExplainer part="glance" title={title} /><MediaButton /><NarrationPlayer /></>}{right}</span>
       </div>
-      <div className="epr-hero-body">
-        <div className="epr-hero-n" aria-hidden>{String(n).padStart(2, '0')}</div>
-        <div className="min-w-0">
-          {part ? <Ed as="h2" part={part} path={['title']} value={title} /> : <h2>{title}</h2>}
-          {part ? <Ed as="p" className="epr-hero-lead" part={part} path={['lead']} value={lead} /> : <p className="epr-hero-lead">{lead}</p>}
-        </div>
-      </div>
-      {headline && <div className="epr-hero-quote">{headline}</div>}
-      {stats.length > 0 && (() => { const list = heroPick(stats); return <div className="epr-hero-stats" style={{ ['--hc' as string]: list.length >= 10 ? 5 : Math.min(6, list.length) }}>{list.map((k) => { const t = tone(k, B.chg(k)); return (
-        <div key={k.id} {...clickable(d ? () => d.kpi(k) : undefined)}><span>{k.label}</span><b>{fmtK(k.value, k.format)}</b><em className={t > 0 ? 'good' : t < 0 ? 'bad' : ''}>{fmtDelta(B.chg(k), k.format)} <i>vs {B.label}</i></em><HeroSpark values={k.series} tone={t} /></div>
-      ); })}</div>; })()}
+      {headline}
+      {part && lead && (e?.on ? <Ed as="p" className="epr-hero-lead" part={part} path={['lead']} value={lead} /> : <p className="epr-hero-lead">{lead}</p>)}
     </header>
   );
 }
-/** Numbered sub-heading inside a chapter (2.1, 2.2 …) — gives every chapter the same reading structure. */
-const Sub = ({ n, title, note, full }: { n: string; title: string; note?: string; full?: boolean }) => <div className={clsx('epr-sub epr-rv', full && 'epr-full')}><span>{n}</span><h3>{title}</h3>{note && <em>{note}</em>}</div>;
 function PartActions({ ai, busy, canAi, onRewrite }: { ai?: { source: string; model?: string; edited?: boolean }; busy: boolean; canAi: boolean; onRewrite: () => void }) {
   return (
     <div className="epr-sh-act no-print">
@@ -1465,72 +1431,49 @@ function PartActions({ ai, busy, canAi, onRewrite }: { ai?: { source: string; mo
   );
 }
 
-function ReviewSectionView({ req, n, total, s, ai, live, busy, base, P, canAi, onRewrite }: { req?: Review['request']; n: number; total: number; s: Section; ai?: SectionAI; live: boolean; busy: boolean; base: Base; P: ReportPeriod; canAi: boolean; onRewrite: () => void }) {
+function ReviewSectionView({ req, s, ai, live, busy, base, P, canAi, onRewrite }: { req?: Review['request']; s: Section; ai?: SectionAI; live: boolean; busy: boolean; base: Base; P: ReportPeriod; canAi: boolean; onRewrite: () => void }) {
   const note = (id: string) => ai?.notes?.[id] ?? s.notes[id];
   const d = useRD(); const ed = useEdit(); const B = useChg();
-  const hasFeature = !!(s.discounts || s.index || s.funnels?.length || s.spotlight?.length || s.formats?.length || (s.heatmap && s.heatmap.rows.length));
+  const v = s.verdict ?? ai?.verdict;
+  // the chip already says "Mixed"; the sentence does not need to repeat it
+  const headline = ai && v && ai.headline.startsWith(`${v.label}: `) ? ai.headline.slice(v.label.length + 2) : ai?.headline;
+  const [concl, ...rest] = sentences(headline ?? '');
+  const points = unsaid(ai?.takeaways?.length ? ai.takeaways : (s.takeaways ?? []).map((t) => t.text), [headline]);
+  const recs = ai ? (ai.recommendations.length ? ai.recommendations : s.ruleActions ?? []) : [];
+  const panels: PanelDef[] = [
+    ...(s.funnels?.length ? [{ id: 'fn', title: 'Funnels', node: <div className="pr-charts">{s.funnels.map((f) => <Funnel key={f.title} f={f} />)}</div> }] : []),
+    ...(s.heatmap && s.heatmap.rows.length > 0 ? [{ id: 'hm', title: 'Weekday and hour', node: <Heat hm={s.heatmap} /> }] : []),
+    ...(s.spotlight?.length ? [{ id: 'sp', title: 'Top instructors', node: <div className="epr-card"><div className="epr-card-h"><span className="epr-card-t">Top instructors</span><span className="epr-card-tag">By class average</span></div><div className="epr-spot">{s.spotlight.map((t) => (
+      <div key={t.name} className="epr-spot-c" {...clickable(d ? () => d.slice('class_average', [{ dimension: 'teacher', op: 'in', values: [t.name] }], [t.name], t.avg) : undefined)}><div className="epr-spot-who"><TrainerAvatar name={t.name} size={44} /><b>{t.name}</b></div>
+        <div className="st"><span><i>{fmt(t.avg, 'decimal')}</i>class average</span><span><i>{fmt(t.fill, 'percent')}</i>fill</span><span><i>{t.classes}</i>classes</span><span><i>{fmt(t.checkins, 'number')}</i>check-ins</span></div></div>
+    ))}</div></div> }] : []),
+    ...(s.formats?.length ? [{ id: 'fm', title: 'Format by format', node: <div className="epr-card"><div className="epr-card-h"><span className="epr-card-t">Format by format</span><span className="epr-card-tag">vs {B.label}</span></div><div className="epr-formats">{s.formats.map((f) => (
+      <div key={f.format} className="epr-fmt"><h4>{f.format}</h4>
+        <table><tbody>{f.kpis.map((k) => { const t = tone(k, B.chg(k)); return <tr key={k.id} {...clickable(d ? () => d.kpi(k, [{ dimension: 'format', op: 'in', values: [f.format] }], [f.format]) : undefined)}><td>{k.label}</td><td className="v">{fmtK(k.value, k.format)}</td><td className={clsx('c', t > 0 ? 'good' : t < 0 ? 'bad' : '')}>{fmtDelta(B.chg(k), k.format)}</td></tr>; })}</tbody></table></div>
+    ))}</div></div> }] : []),
+    ...(s.index ? [{ id: 'ix', title: 'Attendance health', node: <div className="epr-card"><div className="epr-card-h"><span className="epr-card-t">Attendance health index</span></div><div className="epr-index"><Gauge v={s.index.value} />
+      <div className="min-w-0 flex-1">{s.index.parts.map((p) => <div key={p.label} className="epr-index-r"><span>{p.label}<em>weight {Math.round(p.weight * 100)}%</em></span><div className="bar"><i style={{ width: `${(p.value ?? 0) * 100}%` }} /></div><b>{fmt(p.value, 'percent')}</b></div>)}<p className="epr-small">{s.index.note}</p></div></div></div> }] : []),
+    ...(s.discounts ? [{ id: 'dc', title: 'Discount economics', node: <Discounts d={s.discounts} /> }] : []),
+    ...s.tables.map((t) => ({ id: t.id, title: t.title.replace(/ — full metric set| \(≥[^)]*\)/g, ''), node: <TableCard t={t} part={s.id} note={note(t.id)} loading={busy} /> })),
+    ...s.charts.slice(2).map((c) => ({ id: c.id, title: c.title, lazy: true, node: <ChartCard c={c} part={s.id} note={note(c.id)} loading={busy} h={340} /> })),
+    { id: 'all', title: 'All metrics', node: <Scorecard kpis={s.kpis} P={P} /> },
+    ...(ai ? [{ id: 'text', title: 'Full commentary', node: <Commentary part={s.id} ai={ai} live={live} shown={[headline ?? '', ...points]} /> }] : []),
+  ];
   return (
-    <section id={`epr-${s.id}`} data-spy className="epr-sec epr-build-in">
-      <SectionHead n={n} total={total} kicker={({ sales: 'Revenue', attendance: 'Attendance', funnel: 'Acquisition', classes: 'Schedule', trainers: 'People', formats: 'Portfolio', churn: 'Retention' } as Record<string, string>)[s.id] ?? 'Chapter'} title={chTitle(s)} lead={ai?.lead ?? s.lead} part={ai ? s.id : undefined} right={<PartActions ai={ai} busy={busy} canAi={canAi} onRewrite={onRewrite} />} stats={s.kpis} vid={s.id}
-        headline={ai ? (live && !ed?.on ? <p><Words text={ai.headline} live /></p> : <Ed as="p" part={s.id} path={['headline']} value={ai.headline} />) : undefined} />
-
-      <Sub n={`${n}.1`} title="Analysis" />
-      <div className="epr-verdict-row epr-rv"><VerdictChip v={s.verdict ?? ai?.verdict} />{(s.verdict ?? ai?.verdict) && <span>{(s.verdict ?? ai?.verdict)!.why}</span>}</div>
-      <Takeaways items={ai?.takeaways?.length ? ai.takeaways : s.takeaways?.map((t) => t.text)} verify={ai?.verification} />
-      <Analysis part={s.id} ai={ai} live={live} label="Chapter summary" fallback={s.ruleFindings.slice(0, 3)} />
-      <Sub n={`${n}.2`} full title="The numbers" note="Click any number for the records behind it" />
+    <section id={`epr-${s.id}`} data-spy className="epr-sec">
+      <SectionHead title={ai?.title ?? chTitle(s)} part={s.id} verdict={v} lead={ed?.on ? ai?.lead ?? s.lead : ai?.edited ? ai?.lead : undefined} right={<><VerifyTag v={ai?.verification} /><PartActions ai={ai} busy={busy} canAi={canAi} onRewrite={onRewrite} /></>}
+        headline={ai ? (ed?.on ? <Ed as="p" className="pr-concl" part={s.id} path={['headline']} value={ai.headline} /> : <p className="pr-concl"><Words text={concl ?? ''} live={live} />{rest.length > 0 && <span> {rest.join(' ')}</span>}</p>) : undefined} />
       <KpiGrid kpis={s.kpis} base={base} P={P} />
-      {s.id === 'classes' && req && <div className="epr-full epr-classx no-print"><Sub n={`${n}.2b`} title="Class performance explorer" note="Rank every class by any grouping, criterion and filter — live" /><ClassExplorer start={req.start} end={req.end} locations={req.locations} /></div>}
-      {(hasFeature || s.charts.length > 0 || s.tables.length > 0) && <div className="epr-detail"><Sub n={`${n}.3`} title="In detail" /></div>}
-
-      {hasFeature && <div className="epr-detail epr-feature">
-        {s.discounts && <Discounts d={s.discounts} />}
-        {s.index && (
-          <div className="epr-index epr-rv">
-            <Gauge v={s.index.value} />
-            <div className="min-w-0 flex-1"><div className="epr-sh-k">Attendance health index</div>
-              {s.index.parts.map((p) => <div key={p.label} className="epr-index-r"><span>{p.label}<em>weight {Math.round(p.weight * 100)}%</em></span><div className="bar"><i style={{ width: `${(p.value ?? 0) * 100}%` }} /></div><b>{fmt(p.value, 'percent')}</b></div>)}
-              <p className="epr-small">{s.index.note}</p>
-            </div>
-          </div>
-        )}
-        {s.funnels?.length ? <div className="epr-grid-2">{s.funnels.map((f) => <Funnel key={f.title} f={f} />)}</div> : null}
-        {s.spotlight?.length ? <div className="epr-spot">{s.spotlight.map((t, i) => (
-          <div key={t.name} className={clsx('epr-spot-c epr-rv', `r${i + 1}`)} style={{ transitionDelay: `${i * 80}ms` }} {...clickable(d ? () => d.slice('class_average', [{ dimension: 'teacher', op: 'in', values: [t.name] }], [t.name], t.avg) : undefined)}><div className="md"><Trophy size={14} />#{i + 1}</div><div className="epr-spot-who"><TrainerAvatar name={t.name} size={44} /><b>{t.name}</b></div>
-            <div className="st"><span><i>{fmt(t.avg, 'decimal')}</i>class avg</span><span><i>{fmt(t.fill, 'percent')}</i>fill</span><span><i>{t.classes}</i>classes</span><span><i>{fmt(t.checkins, 'number')}</i>check-ins</span></div></div>
-        ))}</div> : null}
-        {s.formats?.length ? <div className="epr-formats">{s.formats.map((f, fi) => (
-          <div key={f.format} className="epr-fmt epr-rv" style={{ transitionDelay: `${fi * 80}ms` }}><h4>{f.format}</h4>
-            <table><tbody>{f.kpis.map((k) => { const t = tone(k, B.chg(k)); return <tr key={k.id} {...clickable(d ? () => d.kpi(k, [{ dimension: 'format', op: 'in', values: [f.format] }], [f.format]) : undefined)}><td>{k.label}</td><td className="v">{fmtK(k.value, k.format)}</td><td className={clsx('c', t > 0 ? 'good' : t < 0 ? 'bad' : '')}>{fmtDelta(B.chg(k), k.format)}</td></tr>; })}</tbody></table></div>
-        ))}</div> : null}
-        {s.heatmap && s.heatmap.rows.length > 0 && <Heat hm={s.heatmap} />}
-      </div>}
-
-      {s.charts.length > 0 && <div className={clsx('epr-detail', s.charts.length === 1 ? 'epr-grid-1' : 'epr-grid-2')}>{s.charts.map((c, i) => <ChartCard key={c.id} c={c} i={i} part={s.id} note={note(c.id)} loading={busy} />)}</div>}
-      {s.tables.length > 0 && <div className="epr-detail epr-grid-1">{s.tables.map((t) => <TableCard key={t.id} t={t} part={s.id} note={note(t.id)} loading={busy} />)}</div>}
-
-      <Pins part={s.id} n={`${n}.+`} />
-      <ChapterNotes sec={s.id} />
-      <Sub n={`${n}.${hasFeature || s.charts.length || s.tables.length ? 4 : 3}`} title="Findings & actions" />
-      <div className="epr-close">
-        <div className="epr-close-col epr-rv"><div className="epr-analysis-h"><Flag size={13} /><span>Key findings</span></div>{ai ? <ol className="epr-find">{ai.findings.map((x, i) => <li key={i}><span>{String(i + 1).padStart(2, '0')}</span><Ed as="p" part={s.id} path={['findings', i]} value={x} /></li>)}</ol> : <Shimmer lines={5} />}</div>
-        <div className="epr-close-col epr-rv"><div className="epr-analysis-h"><Target size={13} /><span>Recommended actions</span></div>{ai ? (ai.recommendations.length ? <Recs recs={ai.recommendations} part={s.id} /> : s.ruleActions?.length ? <Recs recs={s.ruleActions} part={s.id} /> : <p className="epr-small">No metric in this area is weak on two or more baselines, so no corrective action is flagged.</p>) : <Shimmer lines={5} />}</div>
+      <div className="pr-two even">
+        <div><Head title="What changed" />{!ai ? <Shimmer lines={4} /> : points.length ? <Points items={points} n={3} /> : <p className="epr-small">{v?.why ?? 'Nothing moved materially against the comparison periods.'}</p>}</div>
+        <div><Head title="What to do" />{!ai ? <Shimmer lines={4} /> : recs.length ? <Recs recs={recs} part={s.id} /> : <p className="epr-small">{v?.pending ? 'These figures are still settling, so no action is flagged yet.' : 'No metric here is weak on two or more comparisons, so no corrective action is flagged.'}</p>}</div>
       </div>
+      {s.charts.length > 0 && <div className="pr-charts">{s.charts.slice(0, 2).map((c) => <ChartCard key={c.id} c={c} part={s.id} note={note(c.id)} loading={busy} />)}</div>}
+      <ChapterNotes sec={s.id} />
+      <Evidence part={s.id} panels={panels} />
+      {s.id === 'classes' && req && <div className="epr-classx no-print"><Head title="Class explorer" note="Rank every class by any grouping, measure and filter" /><ClassExplorer start={req.start} end={req.end} locations={req.locations} /></div>}
+      <Pins part={s.id} />
     </section>
-  );
-}
-
-type PlanRec = Rec & { sid: string; chapter: string };
-function ActionCard({ r, n, jump, compact }: { r: PlanRec; n: number; jump: (id: string) => void; compact?: boolean }) {
-  const [more, setMore] = useState(false);
-  return (
-    <article className={clsx('epr-ac epr-rv', r.priority, compact && 'compact')}>
-      <div className="epr-ac-top"><span className="n">{String(n).padStart(2, '0')}</span>{!compact && <span className="own">{r.owner}</span>}<span className="w">{r.timeline || WHEN[r.priority]}</span></div>
-      <h4>{r.title}</h4>
-      <p className={clsx(!more && 'clamp')} onClick={() => setMore((m) => !m)}>{r.detail}</p>
-      {(r.kpi || r.impact) && <dl>{r.kpi && <div><dt>Measure</dt><dd>{r.kpi}</dd></div>}{r.impact && <div><dt>Impact</dt><dd>{r.impact}</dd></div>}</dl>}
-      <button className="epr-ac-ch" onClick={() => jump(r.sid)}>{r.chapter}<ArrowRight size={11} /></button>
-    </article>
   );
 }
 
@@ -1547,7 +1490,7 @@ const TONE_STATUS = { up: 'on', flat: 'on', mixed: 'watch', down: 'off' } as con
 function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
   const gl = ai?.glance;
   const all = (() => { const seen = new Set<string>(); return [...rv.cover.headlineKpis, ...rv.glance.cards, ...rv.scorecard, ...rv.sections.flatMap((s) => s.kpis)].filter((k) => k.value !== null && !seen.has(k.id) && seen.add(k.id)); })();
-  const kpis = all.slice(0, 12);
+  const kpis = all.slice(0, MAX_CARDS);
   const delta = (k: Kpi, c: number | null) => <span className={clsx('xb-d', tone(k, c) > 0 ? 'good' : tone(k, c) < 0 ? 'bad' : 'flat')}>{c === null ? '—' : <>{c > 0 ? <ArrowUpRight size={11} /> : c < 0 ? <ArrowDownRight size={11} /> : null}{fmtDelta(c, k.format)}</>}</span>;
   // movers: biggest moves in the right / wrong direction vs the previous period (metrics with a known direction)
   const dir = all.filter((k) => k.chg !== null && k.higherIsBetter !== undefined && isFinite(k.chg));
@@ -1701,63 +1644,38 @@ function ExecBrief({ rv, ai, P }: { rv: Review; ai?: AI; P: ReportPeriod }) {
 
 /* ── closing chapter: main findings in brief + the full action plan with owners and timelines ── */
 const WHEN: Record<Rec['priority'], string> = { high: 'Next 2 weeks', medium: 'Within 30 days', low: 'This quarter' };
-function Closing({ rv, ai, P, jump }: { rv: Review; ai?: AI; P: ReportPeriod; jump: (id: string) => void }) {
+function Closing({ rv, ai, P, jump, defs }: { rv: Review; ai?: AI; P: ReportPeriod; jump: (id: string) => void; defs: Def[] }) {
   const [owner, setOwner] = useState<string>('all');
-  const recs = rv.sections.flatMap((s) => (ai?.sections[s.id]?.recommendations ?? []).map((r) => ({ ...r, owner: normaliseOwner(r.owner), sid: s.id, chapter: chTitle(s) })));
-  const order = { high: 0, medium: 1, low: 2 } as const;
-  recs.sort((a, b) => order[a.priority] - order[b.priority]);
+  const recs = rv.sections.flatMap((s) => { const a = ai?.sections[s.id]?.recommendations; return (a?.length ? a : s.ruleActions ?? []).map((r) => ({ ...r, owner: normaliseOwner(r.owner), sid: s.id, chapter: RAIL_SHORT[s.id] ?? s.title })); });
   const owners = ROLES.filter((x) => recs.some((r) => r.owner === x));
-  const [view, setView] = useState<'time' | 'owner'>('time');
   const shown = owner === 'all' ? recs : recs.filter((r) => r.owner === owner);
-  const n = rv.sections.length + 2;
+  const measured = recs.some((r) => r.kpi || r.impact);
   return (
-    <section id="epr-closing" data-spy className="epr-sec epr-build-in">
-      <SectionHead n={n} total={n} kicker="Conclusions" title={CLOSING_TITLE} lead={`What ${P.label} tells us, and what we do next — every recommended action from the review, with an owner and a timeline.`} />
-      <Sub n={`${n}.1`} title="Main findings" />
-      <ol className="epr-concl">{rv.sections.map((s, i) => {
-        const h = ai?.sections[s.id]?.headline ?? ai?.glance?.highlights.find((x) => x.section === s.id)?.text ?? s.ruleFindings[0];
-        return <li key={s.id} className="epr-rv" {...clickable(() => jump(s.id))}><span>{String(i + 2).padStart(2, '0')}</span><b>{chTitle(s)}</b><p>{h}</p></li>;
-      })}</ol>
-      {!!ai?.glance?.watch?.length && <div className="epr-watch epr-rv"><AlertTriangle size={15} /><div><b>Watch-outs</b><ul>{ai.glance.watch.map((w, i) => <li key={i}>{w}</li>)}</ul></div></div>}
+    <section id="epr-closing" data-spy className="epr-sec">
+      <SectionHead title={CLOSING_TITLE} headline={<p className="pr-concl">{recs.length} actions from {P.label}, {recs.filter((r) => r.priority === 'high').length} of them high priority.</p>} />
+      {owners.length > 1 && <div className="pr-owners no-print" role="group" aria-label="Filter by owner">{['all', ...owners].map((o) => <button key={o} aria-pressed={owner === o} onClick={() => setOwner(o)}>{o === 'all' ? 'Everyone' : o}<i>{o === 'all' ? recs.length : recs.filter((r) => r.owner === o).length}</i></button>)}</div>}
+      {(['high', 'medium', 'low'] as const).map((p) => { const col = shown.filter((r) => r.priority === p); return col.length > 0 && (
+        <div key={p} className="pr-block"><Head title={WHEN[p]} note={`${p[0].toUpperCase()}${p.slice(1)} priority`} />
+          <table className={clsx('pr-plan', p, !measured && 'short')}><thead><tr><th>Action</th><th>Owner</th><th>By</th>{measured && <th>Measure</th>}</tr></thead><tbody>{col.map((r, i) => (
+            <tr key={i}><td><b>{r.title}</b><p>{r.detail}</p><button className="pr-more no-print" onClick={() => jump(r.sid)}>{r.chapter}</button></td><td>{r.owner}</td><td>{r.timeline || WHEN[p]}</td>{measured && <td>{[r.kpi, r.impact].filter(Boolean).join('. ') || '—'}</td>}</tr>))}</tbody></table>
+        </div>); })}
+      {!recs.length && <p className="epr-small">No corrective action is flagged for this period.</p>}
       <ChapterNotes sec="closing" />
-      <Pins part="closing" n={`${n}.+`} />
-      <Sub n={`${n}.2`} title="Action plan" note={`${recs.length} actions · ${recs.filter((r) => r.priority === 'high').length} high priority`} />
-      <div className="epr-ap-sum">
-        {(['high', 'medium', 'low'] as const).map((p) => <div key={p} className={clsx('epr-ap-stat', p)}><b>{recs.filter((r) => r.priority === p).length}</b><span>{p} priority</span><em>{WHEN[p]}</em></div>)}
-        <div className="epr-ap-stat own"><b>{owners.length}</b><span>owners</span><em>{owners.slice(0, 3).join(' · ')}{owners.length > 3 ? ' …' : ''}</em></div>
+      <Pins part="closing" />
+      <div className="pr-block pr-appx">
+        <Fold id="epr-integrity" title="About the data" note={rv.dataThrough?.sales ? `Sales through ${rv.dataThrough.sales}` : undefined}><DataIntegrity rv={rv} /></Fold>
+        {defs.length > 0 && !IS_PDF && <Fold id="epr-definitions" title="Metric definitions" note={`${defs.length} metrics`}><Definitions defs={defs} /></Fold>}
       </div>
-      <div className="epr-ap-ctrl">
-        <div className="epr-seg sm"><button className={clsx(view === 'time' && 'on')} onClick={() => setView('time')}>By timeline</button><button className={clsx(view === 'owner' && 'on')} onClick={() => setView('owner')}>By owner</button></div>
-        {owners.length > 1 && <div className="epr-ap-chips">{['all', ...owners].map((o) => <button key={o} className={clsx(owner === o && 'on')} onClick={() => setOwner(o)}>{o === 'all' ? 'All owners' : o}<i>{o === 'all' ? recs.length : recs.filter((r) => r.owner === o).length}</i></button>)}</div>}
-      </div>
-      {view === 'time' ? (
-        <div className="epr-ap-board">{(['high', 'medium', 'low'] as const).map((p) => { const col = shown.filter((r) => r.priority === p); return (
-          <div key={p} className={clsx('epr-ap-col', p)}>
-            <div className="epr-ap-col-h"><span className={clsx('epr-pri', p)}>{p}</span><b>{WHEN[p]}</b><i>{col.length}</i></div>
-            {col.length ? col.map((r) => <ActionCard key={`${r.sid}-${r.title}`} r={r} n={recs.indexOf(r) + 1} jump={jump} />) : <p className="epr-small">Nothing at this priority.</p>}
-          </div>
-        ); })}</div>
-      ) : (
-        <div className="epr-ap-owners">{owners.filter((o) => owner === 'all' || owner === o).map((o) => (
-          <div key={o} className="epr-ap-own">
-            <div className="epr-ap-own-h"><span className="av">{o.replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()}</span><b>{o}</b><i>{recs.filter((r) => r.owner === o).length} actions</i></div>
-            <div className="epr-ap-own-l">{recs.filter((r) => r.owner === o).map((r) => <ActionCard key={`${r.sid}-${r.title}`} r={r} n={recs.indexOf(r) + 1} jump={jump} compact />)}</div>
-          </div>
-        ))}</div>
-      )}
     </section>
   );
 }
-
 /* ── appendix: every metric used in the review, what it means and how it is calculated (collapsed by default) ── */
 function Definitions({ defs }: { defs: Def[] }) {
   const [q, setQ] = useState('');
   const shown = defs.filter((d) => !q || `${d.label} ${d.description} ${d.dataset}`.toLowerCase().includes(q.toLowerCase()));
   const groups = [...new Set(shown.map((d) => d.dataset))];
   return (
-    <details className="epr-defs" id="epr-definitions">
-      <summary><span className="k">Appendix</span><b>Metric definitions & calculations</b><em>{defs.length} metrics used in this review</em><ChevronDown size={16} /></summary>
-      <div className="epr-defs-body">
+    <div className="epr-defs-body">
         <input className="epr-input" placeholder="Search metrics…" value={q} onChange={(e) => setQ(e.target.value)} />
         {groups.map((g) => (
           <section key={g}><h4>{g}</h4>
@@ -1775,8 +1693,7 @@ function Definitions({ defs }: { defs: Def[] }) {
           </section>
         ))}
         <p className="epr-small">Comparisons: “Prev” is the previous period of equal length; “YTD” is the current-year monthly average from January to the month before the period, scaled to the period length for volume metrics; “LY” is the same period last year. Percentage-type metrics change in percentage points (pp).</p>
-      </div>
-    </details>
+    </div>
   );
 }
 

@@ -43,6 +43,15 @@ export function CountUp({ value, format, duration = 900 }: { value: number; form
   return <>{isFinite(value) ? format(v) : '—'}</>;
 }
 
+/** Smooth path through the points that never overshoots them (monotone cubic), so the curve adds no false peaks. */
+function smoothPath(p: [number, number][]): string {
+  const n = p.length; const dx: number[] = [], m: number[] = [];
+  for (let i = 0; i < n - 1; i++) { dx.push(p[i + 1][0] - p[i][0]); m.push((p[i + 1][1] - p[i][1]) / dx[i]); }
+  const t = p.map((_, i) => (i === 0 ? m[0] : i === n - 1 ? m[n - 2] : m[i - 1] * m[i] <= 0 ? 0 : (2 * m[i - 1] * m[i]) / (m[i - 1] + m[i])));
+  const f = (x: number) => x.toFixed(1);
+  return p.map(([x, y], i) => (i === 0 ? `M${f(x)},${f(y)}` : `C${f(p[i - 1][0] + dx[i - 1] / 3)},${f(p[i - 1][1] + (t[i - 1] * dx[i - 1]) / 3)} ${f(x - dx[i - 1] / 3)},${f(y - (t[i] * dx[i - 1]) / 3)} ${f(x)},${f(y)}`)).join(' ');
+}
+
 /** Sparkline that draws itself in; hover shows the value at each point. */
 export function Sparkline({ values, labels, format, height = 40, color = 'var(--series-1)', highlightLast = true }: {
   values: number[]; labels?: string[]; format?: (n: number) => string; height?: number; color?: string; highlightLast?: boolean;
@@ -55,7 +64,8 @@ export function Sparkline({ values, labels, format, height = 40, color = 'var(--
   const min = Math.min(...vs), max = Math.max(...vs);
   const xs = (i: number) => pad + (i / (vs.length - 1)) * (w - pad * 2);
   const ys = (v: number) => (max === min ? h / 2 : h - pad - ((v - min) / (max - min)) * (h - pad * 2));
-  const d = vs.map((v, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(v).toFixed(1)}`).join(' ');
+  const d = smoothPath(vs.map((v, i) => [xs(i), ys(v)]));
+  const end = vs.length - 1;
   const area = `${d} L${xs(vs.length - 1)},${h} L${xs(0)},${h} Z`;
   return (
     <div className="relative">
@@ -67,10 +77,10 @@ export function Sparkline({ values, labels, format, height = 40, color = 'var(--
         </defs>
         <path d={area} fill={`url(#a${id})`} className="spark-fade" />
         <path d={d} fill="none" stroke={color} strokeWidth="1.8" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
-        {highlightLast && <circle cx={xs(vs.length - 1)} cy={ys(vs[vs.length - 1])} r="2.6" fill={color} className="spark-fade" vectorEffect="non-scaling-stroke" />}
         {hover !== null && <line x1={xs(hover)} x2={xs(hover)} y1={0} y2={h} stroke="var(--line)" vectorEffect="non-scaling-stroke" />}
         {hover !== null && <circle cx={xs(hover)} cy={ys(vs[hover])} r="3" fill={color} stroke="var(--surface)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />}
       </svg>
+      {highlightLast && <i aria-hidden className="spark-fade pointer-events-none absolute h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full" style={{ left: `${(xs(end) / w) * 100}%`, top: ys(vs[end]), background: color, boxShadow: '0 0 0 2.5px var(--surface)' }} />}
       {hover !== null && (
         <div className="pointer-events-none absolute -top-7 z-10 whitespace-nowrap rounded-md border border-line bg-surface px-1.5 py-0.5 text-[10px] shadow" style={{ left: `${(xs(hover) / w) * 100}%`, transform: 'translateX(-50%)' }}>
           {labels?.[hover] ? <span className="text-ink-3">{labels[hover]} · </span> : null}<span className="font-medium tabular">{format ? format(vs[hover]) : vs[hover]}</span>

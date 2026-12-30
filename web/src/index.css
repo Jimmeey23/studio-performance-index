@@ -181,32 +181,38 @@ body { background:
 .panel-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
 .panel-body { padding: 14px 20px 20px; }
 
-/* metric cards: a plain surface; only the change and the trend line carry colour.
+/* metric cards: label and change on one line, the figure, then a quiet trend.
+   Only the change is coloured, so eight cards can be scanned at once.
    60 tracks let any row of 1–6 cards fill the full width (--s = tracks per card, see lib/layout). */
-.kpi-wrap { container-type: inline-size; width: 100%; }
-.kpi-grid { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); row-gap: 12px; margin-inline: -6px; }
-.kpi-grid > * { grid-column: span var(--s, 15); min-width: 0; margin-inline: 6px; }
+.kpi-wrap { container-type: inline-size; width: 100%; --kpi-line: color-mix(in srgb, var(--accent) 78%, var(--ink)); }
+.kpi-grid { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); row-gap: 14px; margin-inline: -7px; }
+.kpi-grid > * { grid-column: span var(--s, 15); min-width: 0; margin-inline: 7px; }
 @container (max-width: 820px) { .kpi-grid > * { grid-column: span 30; } .kpi-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; } }
 @container (max-width: 380px) { .kpi-grid > * { grid-column: 1 / -1; } }
 
-.kpi-card { position: relative; display: flex; flex-direction: column; overflow: hidden; padding: 16px 18px 0; border-radius: 14px;
-  background: var(--surface); border: 1px solid var(--line); transition: border-color .15s, background .15s; }
+.kpi-card { position: relative; display: flex; flex-direction: column; padding: 18px 20px 16px; border-radius: 18px; background: var(--surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 7%, transparent), 0 1px 2px color-mix(in srgb, var(--ink) 4%, transparent), 0 10px 24px -18px color-mix(in srgb, var(--ink) 26%, transparent);
+  transition: box-shadow .2s ease, transform .2s ease; }
+:root[data-theme="dark"] .kpi-card { background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 4.5%, var(--surface)), var(--surface) 65%); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent), inset 0 1px 0 color-mix(in srgb, var(--ink) 7%, transparent); }
 .kpi-card.is-link { cursor: pointer; }
-.kpi-card.is-link:hover { border-color: color-mix(in srgb, var(--ink) 28%, var(--line)); }
-.kpi-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.kpi-top { display: flex; align-items: flex-start; gap: 8px; }
-.kpi-label { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; line-height: 1.35; color: var(--ink-2); text-wrap: balance; }
-.kpi-when { flex-shrink: 0; font-size: 11.5px; line-height: 1.55; color: var(--ink-3); }
-.kpi-go { flex-shrink: 0; margin-top: 1px; color: var(--ink-3); opacity: .55; transition: opacity .15s, color .15s; }
-.kpi-card.is-link:hover .kpi-go { opacity: 1; color: var(--accent); }
-.kpi-value { margin-top: 10px; font-family: var(--font-display); font-size: 30px; font-weight: 650; line-height: 1.1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; color: var(--ink); }
-.kpi-cmp { display: grid; gap: 3px; margin-top: 8px; font-size: 12px; line-height: 1.45; color: color-mix(in srgb, var(--ink-2) 75%, var(--ink-3)); }
-.kpi-cmp-i { display: flex; flex-wrap: wrap; align-items: center; column-gap: 7px; }
-.kpi-chg { display: inline-flex; align-items: center; gap: 2px; margin-left: -2px; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.kpi-chg.good { color: var(--good); } .kpi-chg.bad { color: var(--bad); } .kpi-chg.flat { color: var(--ink-2); }
-/* trend sits on the card's bottom edge, aligned across a row */
-.kpi-spark { margin: auto -18px 0; padding-top: 14px; }
-.kpi-card > :last-child:not(.kpi-spark) { padding-bottom: 16px; }
+.kpi-card.is-link:hover { transform: translateY(-2px); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 16px 30px -20px color-mix(in srgb, var(--ink) 40%, transparent); }
+:root[data-theme="dark"] .kpi-card.is-link:hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), inset 0 1px 0 color-mix(in srgb, var(--ink) 7%, transparent); }
+.kpi-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .kpi-card.is-link:hover { transform: none; } }
+.kpi-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-height: 24px; }
+.kpi-label { min-width: 0; padding-top: 2px; font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--ink-2); text-wrap: balance; }
+.kpi-value { margin-top: 12px; font-family: var(--font-display); font-size: 32px; font-weight: 600; line-height: 1.05; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; color: var(--ink); }
+.kpi-cmp { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; margin-top: 8px; font-size: 12px; line-height: 1.4; color: color-mix(in srgb, var(--ink-2) 72%, var(--ink-3)); font-variant-numeric: tabular-nums; }
+.kpi-cmp:empty { display: none; }
+.kpi-chg { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 9px 0 6px; border-radius: 99px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kpi-chg.good { color: var(--good); background: color-mix(in srgb, var(--good) 11%, transparent); }
+.kpi-chg.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.kpi-chg.flat { color: var(--ink-2); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+/* trends line up along the bottom of a row */
+.kpi-spark { margin-top: auto; padding-top: 16px; }
+.kpi-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 28px; margin-top: 16px; font-size: 13px; }
+.kpi-more > div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 2px; border-top: 1px solid var(--line); }
+.kpi-more dt { color: var(--ink-2); } .kpi-more dd { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
 
 /* two elements sharing a row end at the same height */
 @media (min-width: 1280px) { .row-cell > .panel { height: 100%; } }

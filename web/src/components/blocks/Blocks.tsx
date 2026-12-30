@@ -13,18 +13,19 @@ import { Badge, Drawer, Modal } from '../ui';
 import { CountUp, Sparkline } from '../Animated';
 import { useAsk } from '../../lib/ask';
 import { drillFor, useDrill } from '../../lib/drill';
-import { cardSpans } from '../../lib/layout';
+import { cardSpans, MAX_CARDS } from '../../lib/layout';
 const DataTable = ({ result, pageSize, dense }: { result: Result; pageSize?: number; dense?: boolean; columns?: string[] }) => <AdvancedTable result={result} pageSize={pageSize} compact={dense} />;
 
 function Change({ v, good, pp }: { v: number | null; good: boolean | null; pp: boolean }) {
   const Icon = !v ? Minus : v > 0 ? ArrowUpRight : ArrowDownRight;
-  return <span className={clsx('kpi-chg', good === null ? 'flat' : good ? 'good' : 'bad')}><Icon size={14} strokeWidth={2.4} />{fmtChange(v, pp)}</span>;
+  return <span className={clsx('kpi-chg', good === null ? 'flat' : good ? 'good' : 'bad')}><Icon size={13} strokeWidth={2.4} />{fmtChange(v, pp)}</span>;
 }
 
 export function KpiCards({ result, metrics, series: seriesResult }: { result: Result; metrics?: string[]; series?: Result }) {
   const polarity = usePolarity();
   const drill = useDrill();
-  const cols = result.columns.filter((c) => c.kind === 'metric' && (!metrics?.length || metrics.includes(c.key)));
+  const all = result.columns.filter((c) => c.kind === 'metric' && (!metrics?.length || metrics.includes(c.key)));
+  const cols = all.slice(0, MAX_CARDS), more = all.slice(MAX_CARDS);
   const hasPeriod = result.columns.some((c) => c.kind === 'period');
   // with a monthly series, headline = last COMPLETE month; otherwise the totals / single row
   const complete = hasPeriod ? result.rows.filter((r) => !r.__partial) : [];
@@ -56,21 +57,22 @@ export function KpiCards({ result, metrics, series: seriesResult }: { result: Re
               role={req ? 'button' : undefined} tabIndex={req ? 0 : undefined} title={req ? 'Show the records behind this number' : undefined}>
               <div className="kpi-top">
                 <span className="kpi-label">{c.label}</span>
-                {hasPeriod && last && <span className="kpi-when">{fmtPeriod(String(last.period), 'month')}</span>}
-                {req && <ArrowUpRight size={15} className="kpi-go" aria-hidden />}
+                {chg !== undefined ? <Change v={chg} good={good} pp={pp} /> : mom !== null ? <Change v={mom} good={isGood(mom)} pp={pp} /> : null}
               </div>
               <div className="kpi-value">
                 <CountUp value={v} format={(n) => fmt(c.format === 'number' ? Math.round(n) : n, c.format, { compact: c.format === 'currency' && Math.abs(v) >= 1e6 })} />
               </div>
-              {(chg !== undefined || mom !== null) && <div className="kpi-cmp">
-                {chg !== undefined && <span className="kpi-cmp-i"><Change v={chg} good={good} pp={pp} /><span>from {fmt(prev, c.format, { compact: true })} {cmpLabel}</span></span>}
-                {mom !== null && <span className="kpi-cmp-i"><Change v={mom} good={isGood(mom)} pp={pp} /><span>on the month before</span></span>}
-              </div>}
-              {series.length > 2 && <div className="kpi-spark"><Sparkline values={series} labels={sRows.map((r) => fmtPeriod(String(r.period), 'month'))} format={(n) => fmt(n, c.format, { compact: true })} height={40} color={good === false ? 'var(--bad)' : good ? 'var(--good)' : 'var(--accent)'} highlightLast={false} /></div>}
+              <div className="kpi-cmp">
+                {chg !== undefined && <span>{fmt(prev, c.format, { compact: true })} {cmpLabel}</span>}
+                {chg === undefined && mom !== null && <span>vs the month before</span>}
+                {hasPeriod && last && <span>{fmtPeriod(String(last.period), 'month')}</span>}
+              </div>
+              {series.length > 2 && <div className="kpi-spark"><Sparkline values={series} labels={sRows.map((r) => fmtPeriod(String(r.period), 'month'))} format={(n) => fmt(n, c.format, { compact: true })} height={34} color="var(--kpi-line)" /></div>}
             </div>
           );
         })}
       </div>
+      {more.length > 0 && <dl className="kpi-more">{more.map((c) => <div key={c.key}><dt>{c.label}</dt><dd>{fmt(src[c.key], c.format, { compact: true })}</dd></div>)}</dl>}
     </div>
   );
 }

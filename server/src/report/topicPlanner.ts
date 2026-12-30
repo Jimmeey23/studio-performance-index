@@ -22,7 +22,7 @@ const clampNum = (lo: number, hi: number) => z.coerce.number().transform((x) => 
 export const PlanSchema = z.object({
   title: clampStr(70),
   summary: clampStr(320).default(''),
-  kpis: clampArr(z.string(), 10).default([]),
+  kpis: clampArr(z.string(), 8).default([]),
   filters: clampArr(z.object({ dimension: z.string(), op: z.enum(['in', 'not_in']).catch('in').default('in'), values: clampArr(z.string(), 20) }), 4).default([]),
   charts: clampArr(z.object({ title: clampStr(90), kind: z.enum(['trend', 'trend_by', 'mix']).catch('trend'), metrics: clampArr(z.string(), 2), dimension: z.string().optional(), compare: z.boolean().optional() }), 4).default([]),
   tables: clampArr(z.object({ title: clampStr(90), metrics: clampArr(z.string(), 6), dims: clampArr(z.string(), 2), sort: z.string().optional(), dir: z.enum(['asc', 'desc']).catch('desc').optional(), limit: clampNum(3, 40).optional() }), 6).default([]),
@@ -46,7 +46,7 @@ const TOOL: Anthropic.Tool = {
     properties: {
       title: { type: 'string', description: 'A concise, professional section title (3–6 words) naming the subject, e.g. "Lead Performance by Channel & Source". Never repeat or quote the brief, never phrase it as a question or instruction.' },
       summary: { type: 'string', description: 'One neutral sentence describing what the section covers (e.g. "Lead volume, qualification, trials, conversion and value by channel, source and studio."). Do not mention the reader, the brief or a request.' },
-      kpis: { type: 'array', items: { type: 'string' }, description: '6–10 metric ids that best answer the brief, most important first. Include every metric the reader names when the catalogue has it.' },
+      kpis: { type: 'array', items: { type: 'string' }, description: '6–8 metric ids that best answer the brief, most important first. Include every metric the reader names when the catalogue has it.' },
       filters: { type: 'array', description: 'Filters that scope the whole section (e.g. location, format, time_slot, product_family, channel). Use real-looking values; they are matched to the data afterwards.', items: { type: 'object', properties: { dimension: { type: 'string' }, op: { type: 'string', enum: ['in', 'not_in'] }, values: { type: 'array', items: { type: 'string' } } }, required: ['dimension', 'values'] } },
       charts: { type: 'array', description: '1–3 charts. trend = metric(s) by month for 14 months (compare true adds last year, only with 1 metric); trend_by = one metric by month split by a dimension; mix = share of one metric by a dimension for the period.', items: { type: 'object', properties: { title: { type: 'string' }, kind: { type: 'string', enum: ['trend', 'trend_by', 'mix'] }, metrics: { type: 'array', items: { type: 'string' } }, dimension: { type: 'string' }, compare: { type: 'boolean' } }, required: ['title', 'kind', 'metrics'] } },
       definitions: { type: 'array', items: { type: 'string' }, description: 'Metric and dimension ids to define in the section — include these whenever the reader asks how something is defined or calculated.' },
@@ -84,7 +84,7 @@ function match(v: string, pool: string[]): string[] {
 export async function validatePlan(raw: unknown, end: string): Promise<TopicPlan> {
   const p = PlanSchema.parse(raw);
   const notes: string[] = [...p.notes];
-  const kpis = [...new Set(p.kpis.filter((m) => metricById.has(m)))].slice(0, 10);
+  const kpis = [...new Set(p.kpis.filter((m) => metricById.has(m)))].slice(0, 8);
   const filters: Filter[] = [];
   for (const f of p.filters) {
     if (!DIMENSIONS[f.dimension]) continue;

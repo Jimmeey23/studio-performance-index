@@ -16,6 +16,9 @@ function cleanClone(root: HTMLElement): HTMLElement {
 const txt = (el: Element) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
 const cell = (s: string) => s.replace(/\|/g, '\\|');
 
+/** The heading of the card or block a table sits in. */
+const titleOf = (t: Element) => t.closest('.epr-card, .epr-fmt, .pr-block, section')?.querySelector('.epr-card-t, h2, h3, h4, h5');
+
 function tableRows(t: HTMLTableElement): string[][] {
   return [...t.rows].map((r) => [...r.cells].map((c) => txt(c)));
 }
@@ -54,7 +57,7 @@ export function toCsv(root: HTMLElement): string {
   const c = cleanClone(root); const q = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
   const parts: string[] = [];
   c.querySelectorAll('table').forEach((t, i) => {
-    const holder = t.closest('section, article, div'); const h = holder?.querySelector('h1,h2,h3,h4,h5');
+    const h = titleOf(t);
     parts.push(`# ${h ? txt(h) : `Table ${i + 1}`}`, ...tableRows(t).map((r) => r.map(q).join(',')), '');
   });
   return parts.join('\n');
@@ -71,7 +74,7 @@ const metaTags = (title: string) => `<meta name="author" content="Physique 57 In
 export function toHtml(root: HTMLElement, title: string): string {
   const c = cleanClone(root);
   const theme = document.documentElement.getAttribute('class') ?? '';
-  return `<!doctype html><html class="${theme}"><head><meta charset="utf-8">${metaTags(title)}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/</g, '&lt;')}</title><style>${collectCss()}
+  return `<!doctype html><html class="${theme} epr-exporting"><head><meta charset="utf-8">${metaTags(title)}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/</g, '&lt;')}</title><style>${collectCss()}
 body{background:#fff;margin:0}.epr-rv{opacity:1!important;transform:none!important}</style></head><body><div class="epr epr-standalone"><div style="max-width:1200px;margin:0 auto;padding:32px clamp(16px,5vw,64px)"><header style="display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #20201e;padding-bottom:12px;margin-bottom:24px"><img src="${logoUrl()}" alt="Physique 57" style="height:44px"><span style="font:600 11px Inter,Arial,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#6b7280">Performance Review · Confidential</span></header>${c.innerHTML}</div></div></body></html>`;
 }
 
@@ -86,7 +89,7 @@ export function toWord(root: HTMLElement, title: string): string {
 export function toExcel(root: HTMLElement, title: string): string {
   const c = cleanClone(root);
   const blocks = [...c.querySelectorAll('table')].map((t, i) => {
-    const h = t.closest('section, article, div')?.querySelector('h1,h2,h3,h4,h5');
+    const h = titleOf(t);
     return `<h3>${h ? txt(h) : `Table ${i + 1}`}</h3>${t.outerHTML}`;
   });
   return `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"><title>${title}</title></head><body><h2>${title}</h2>${blocks.join('<br/>')}</body></html>`;

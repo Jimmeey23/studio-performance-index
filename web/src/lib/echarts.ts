@@ -13,7 +13,8 @@ export { echarts };
 export interface ThemeColors { series: string[]; ink: string; ink2: string; ink3: string; line: string; grid: string; surface: string; surface2: string; accent: string; good: string; bad: string; dark: boolean }
 
 function read(): ThemeColors {
-  const s = getComputedStyle(document.documentElement);
+  // the performance review is its own document with its own palette
+  const s = getComputedStyle(document.querySelector('.epr-standalone') ?? document.documentElement);
   const v = (k: string) => s.getPropertyValue(k).trim();
   return {
     series: Array.from({ length: 8 }, (_, i) => v(`--series-${i + 1}`)),

@@ -37,7 +37,7 @@ Typical levers: upsell packs → unlimited, annual/6-month pushes timed to renew
 ${COMMON_METHOD}`,
     kpis: ['revenue', 'net_revenue', 'transactions', 'units_sold', 'paying_clients', 'atv', 'revenue_per_client', 'new_revenue', 'repeat_revenue', 'new_revenue_share', 'new_buyers', 'membership_rev_share', 'discount_amount', 'discount_rate', 'avg_unit_price', 'discounted_txn_share'],
     widgets: [
-      { type: 'kpis', title: 'Headline', metrics: ['revenue', 'net_revenue', 'transactions', 'units_sold', 'paying_clients', 'atv', 'revenue_per_client', 'new_revenue', 'repeat_revenue', 'new_revenue_share', 'new_buyers', 'membership_rev_share', 'discount_amount', 'discount_rate', 'avg_unit_price', 'discounted_txn_share'] },
+      { type: 'kpis', title: 'Headline', metrics: ['revenue', 'net_revenue', 'transactions', 'paying_clients', 'atv', 'new_buyers', 'membership_rev_share', 'discount_rate'] },
       { type: 'chart', title: 'New vs repeat revenue', metrics: ['new_revenue', 'repeat_revenue'], chart: 'stacked_bar', span: 2 },
       { type: 'table', title: 'New vs repeat by location', metrics: ['revenue', 'new_revenue', 'repeat_revenue', 'new_revenue_share', 'new_buyers'], dimensions: ['location'] },
       { type: 'chart', title: 'Revenue by location', metrics: ['revenue'], dimension: 'location', chart: 'stacked_bar', span: 2 },
