@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { Db, ident, sqlString } from '../warehouse/db.js';
 import { sanitizeHeaders } from '../util/columns.js';
+import { adaptSalesLayout } from './salesLayout.js';
 import type { TabData } from './sheets.js';
 import type { TabSpec } from '../sources.js';
 
@@ -30,7 +31,8 @@ const asNumber = (v: string | undefined) => Number(String(v ?? '').replace(/[₹
  * Check a tab against its contract before it replaces good data. Throws with the reason when the
  * layout has changed, so the sync reports it and the previous load stays in use.
  */
-export function applyContract(spec: TabSpec, data: TabData, previousRows = 0): TabData {
+export function applyContract(spec: TabSpec, input: TabData, previousRows = 0): TabData {
+  const data = spec.table === 'sales' ? adaptSalesLayout(input) : input;
   const at = new Map(data.headers.map((h, i) => [h.trim(), i]));
   const missing = (spec.required ?? []).filter((h) => !at.has(h));
   if (missing.length) throw new Error(`Layout of "${spec.tab}" has changed: missing column(s) ${missing.join(', ')}. Previous data kept.`);

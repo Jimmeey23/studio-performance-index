@@ -37,8 +37,23 @@ const allowed = [
 for (const sql of allowed) test(`allowed: ${sql}`, async () => { await assertSafeSql(db, sql); });
 
 const spec = (table: string) => SOURCES.flatMap((s) => s.tabs).find((t) => t.table === table)!;
-test('sales tab with the old layout is refused', () => {
+test('sales tab with an unknown layout is refused', () => {
   assert.throws(() => applyContract(spec('sales'), { headers: ['Sale Item ID', 'Payment Date', 'Payment Value', 'Cleaned Product'], rows: [['1', '2026-01-01', '5', 'x']] }), /missing column/);
+});
+test('plain Momence sales export is translated into the standard columns', () => {
+  const headers = ['Sale Item ID', 'Member ID', 'Payment Date', 'Payment Value', 'Payment VAT', 'Paid In Money Credits', 'Payment Status', 'Sold By', 'Sale Reference', 'Calculated Location',
+    'Discount Value In Currency', 'Cleaned Product', 'Cleaned Category', 'Host Id', 'Sec. Is Voided'];
+  const row = (id: string, value: string, credits: string, product: string, category: string, voided = 'FALSE') =>
+    [id, 'm1', '2026-10-05 10:00:00', value, '252.00', credits, 'succeeded', '-', '-', 'Kenkere House', '0.00', product, category, '33905', voided];
+  const out = applyContract(spec('sales'), { headers, rows: [
+    row('1', '1,304.00', '348.00', 'Studio Single Class', 'Sessions/Single Classes'), row('2', '1,652.00', '0.00', 'New Client Intro Pack', 'Class Packages'),
+    row('3', '1,652.00', '0.00', 'Studio Private Class', 'Privates', 'TRUE'), row('4', 'n/a', '0.00', 'Gift Card', 'Gift Cards'),
+  ] });
+  const col = (h: string) => out.rows.map((r) => r[out.headers.indexOf(h)]);
+  assert.deepEqual(col('Payment Value (Incl VAT)'), ['1652.00', '1652.00', '1652.00', '']);   // full price: charge plus credits used
+  assert.deepEqual(col('Payment Value (Excl VAT)'), ['1400.00', '1400.00', '1400.00', '']);
+  assert.deepEqual(col('Main Category'), ['Single Classes', 'Intro Offers', 'Private Training', 'Studio Hire, Credits & Other']);
+  assert.deepEqual(col('Payment Status'), ['succeeded', 'succeeded', 'voided', 'succeeded']);
 });
 test('a tab that suddenly has no rows is refused', () => {
   assert.throws(() => applyContract(spec('ad_daily'), { headers: spec('ad_daily').required!, rows: [] }, 100), /empty/);
