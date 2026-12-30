@@ -23,7 +23,7 @@ export default function Insights() {
       {d && (
         <div className="space-y-4">
           {b('kpis', d.kpis, { title: 'Headline numbers' })}
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className="grid gap-4 xl:grid-cols-2 xl:[&>:last-child:nth-child(odd)]:col-span-2">
             {b('forecast_chart', d.revenueForecast, { title: 'Revenue forecast (next 3 months)' })}
             {b('chart', d.trend, { title: 'Monthly revenue — this year vs last year', chart: 'bar', y: ['revenue', 'revenue__prev'] })}
           </div>

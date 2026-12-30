@@ -12,6 +12,7 @@ import { fmtPeriod } from '../lib/format';
 import { savePref } from '../lib/prefs';
 import { api as apiGet } from '../lib/api';
 import { ClassExplorer } from '../components/ClassExplorer';
+import { packRows } from '../lib/layout';
 
 interface Widget {
   id: string; type: 'kpis' | 'chart' | 'table' | 'mom' | 'ranking' | 'analysis'; title: string; span?: 1 | 2;
@@ -46,6 +47,8 @@ function sections(ws: Widget[]): [string, Widget[]][] {
   for (const w of ws) { if (w.type === 'kpis') continue; const k = w.section ?? DEFAULT_SECTION[w.type] ?? 'More'; m.set(k, [...(m.get(k) ?? []), w]); }
   return [...m.entries()];
 }
+/** Marked wide, or a table with too many columns to read at half width. */
+const needsFullRow = (w: Widget) => w.span === 2 || w.type === 'mom' || (w.type === 'table' && w.view !== 'pivot' && w.view !== 'heatmap' && (w.metrics?.length ?? 0) >= 5);
 const ok = (r: unknown): r is Result => !!r && !(r as { error?: string }).error && Array.isArray((r as Result).rows);
 
 export default function Domain({ onConversationsChange }: { onConversationsChange: () => void }) {
@@ -200,11 +203,11 @@ export default function Domain({ onConversationsChange }: { onConversationsChang
                   <section key={name} className="space-y-4 pt-2">
                     <div className="section-title"><span className="dot" />{name}<span className="text-[11px] font-medium text-ink-3">{ws.length}</span></div>
                     <div className="grid gap-4 xl:grid-cols-2">
-                      {ws.map((w) => {
+                      {packRows(ws, needsFullRow).map(({ item: w, full }) => {
                         const b = widgetBlock(w);
                         return (
-                          <div key={w.id} className={clsx('min-w-0', (w.span === 2 || w.type === 'mom') && 'xl:col-span-2')}>
-                            {b ? <BlockView block={b} onAsk={() => askAbout(w)} height={w.span === 2 ? 340 : 280} /> : (
+                          <div key={w.id} className={clsx('row-cell min-w-0', full && 'xl:col-span-2')}>
+                            {b ? <BlockView block={b} onAsk={() => askAbout(w)} height={full ? 340 : 280} /> : (
                               <div className="panel p-5"><div className="panel-title mb-1">{w.title}</div><div className="flex items-center gap-1.5 text-xs text-warn"><AlertTriangle size={12} />{w.error ?? 'No data for this selection.'}</div></div>
                             )}
                           </div>

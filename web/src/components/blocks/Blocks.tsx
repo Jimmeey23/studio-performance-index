@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { ResultExportMenu } from '../ResultExportMenu';
 import { snapshot } from '../../lib/resultExport';
 import clsx from 'clsx';
-import { Activity, Gauge, IndianRupee, Timer, Users, Grid3x3, Filter, Table2 as TableIcon, LineChart as LineChartIcon, AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, Eye, Info, Lightbulb, Maximize2, Minus, ShieldAlert, Sparkles, Table2, TrendingUp, Code2, ChevronRight, HelpCircle, CornerDownRight, BookOpen } from 'lucide-react';
+import { Activity, Grid3x3, Filter, Table2 as TableIcon, LineChart as LineChartIcon, AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, Eye, Info, Lightbulb, Maximize2, Minus, ShieldAlert, Sparkles, Table2, TrendingUp, Code2, ChevronRight, HelpCircle, CornerDownRight, BookOpen } from 'lucide-react';
 import type { Block, Result } from '../../lib/types';
 import { fmt, fmtChange, fmtPeriod } from '../../lib/format';
 import { usePolarity } from '../../lib/catalog';
@@ -13,7 +13,13 @@ import { Badge, Drawer, Modal } from '../ui';
 import { CountUp, Sparkline } from '../Animated';
 import { useAsk } from '../../lib/ask';
 import { drillFor, useDrill } from '../../lib/drill';
+import { cardSpans } from '../../lib/layout';
 const DataTable = ({ result, pageSize, dense }: { result: Result; pageSize?: number; dense?: boolean; columns?: string[] }) => <AdvancedTable result={result} pageSize={pageSize} compact={dense} />;
+
+function Change({ v, good, pp }: { v: number | null; good: boolean | null; pp: boolean }) {
+  const Icon = !v ? Minus : v > 0 ? ArrowUpRight : ArrowDownRight;
+  return <span className={clsx('kpi-chg', good === null ? 'flat' : good ? 'good' : 'bad')}><Icon size={14} strokeWidth={2.4} />{fmtChange(v, pp)}</span>;
+}
 
 export function KpiCards({ result, metrics, series: seriesResult }: { result: Result; metrics?: string[]; series?: Result }) {
   const polarity = usePolarity();
@@ -27,43 +33,44 @@ export function KpiCards({ result, metrics, series: seriesResult }: { result: Re
   const src: Record<string, unknown> = hasPeriod && last ? last : result.totals ?? result.rows[0] ?? {};
   const srcRow = hasPeriod ? last ?? null : result.rows.length === 1 ? result.rows[0] : null;
   const sRows = seriesResult ? seriesResult.rows.filter((r) => !r.__partial) : complete;
-  const cmpLabel = result.spec?.compare === 'previous_year' ? 'vs LY' : result.spec?.compare ? 'vs prev' : '';
+  const cmpLabel = result.spec?.compare === 'previous_year' ? 'last year' : 'previous period';
+  const spans = cardSpans(cols.length);
   return (
-    <div className={clsx('grid gap-3.5', cols.length >= 7 && 'grid-cols-2 lg:grid-cols-4')} style={cols.length >= 7 ? undefined : { gridTemplateColumns: `repeat(auto-fit, minmax(${cols.length >= 6 ? 170 : 200}px, 1fr))` }}>
-      {cols.map((c, i) => {
-        const v = Number(src[c.key]);
-        const chg = src[`${c.key}__chg`] as number | null | undefined;
-        const prev = src[`${c.key}__prev`];
-        const mom = hasPeriod && prevRow ? (c.format === 'percent' ? v - Number(prevRow[c.key]) : Number(prevRow[c.key]) ? (v - Number(prevRow[c.key])) / Math.abs(Number(prevRow[c.key])) : null) : null;
-        const pol = polarity(c.key);
-                const arrow = (x: number | null | undefined) => (x === null || x === undefined ? <Minus size={12} /> : x > 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />);
-        const series = sRows.map((r) => Number(r[c.key]) || 0);
-        const req = drill ? drillFor(result, srcRow, c.key) : null;
-        const good = chg === null || chg === undefined || pol === 0 ? null : chg * pol > 0;
-        const Icon = c.format === 'currency' ? IndianRupee : c.format === 'percent' ? Gauge : c.format === 'days' ? Timer : /client|member|lead/.test(c.key) ? Users : Activity;
-        const pill = (x: number | null | undefined) => (x === null || x === undefined || x === 0 || pol === 0 ? 'pill-flat' : x * pol > 0 ? 'pill-good' : 'pill-bad');
-        return (
-          <div key={c.key} onClick={req ? () => drill!(req) : undefined} title={req ? 'Click to see the records behind this number' : undefined} data-tone={good === null ? undefined : good ? 'good' : 'bad'} className={clsx('kpi-card card-in group relative flex flex-col overflow-hidden transition-all duration-200', req && 'cursor-pointer')} style={{ animationDelay: `${i * 50}ms` }}>
-            <div className="kpi-inner flex-1">
-              <div className="flex items-center gap-2.5">
-                <span className="kpi-icon"><Icon size={15} /></span>
-                <div className="kpi-label min-w-0 flex-1 truncate" title={c.label}>{c.label}</div>
-                {req ? <span className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent opacity-0 transition group-hover:opacity-100">records ↗</span>
-                  : hasPeriod && last ? <span className="text-[10px] text-ink-3">{fmtPeriod(String(last.period), 'month')}</span> : null}
+    <div className="kpi-wrap">
+      <div className="kpi-grid">
+        {cols.map((c, i) => {
+          const v = Number(src[c.key]);
+          const chg = src[`${c.key}__chg`] as number | null | undefined;
+          const prev = src[`${c.key}__prev`];
+          const mom = hasPeriod && prevRow ? (c.format === 'percent' ? v - Number(prevRow[c.key]) : Number(prevRow[c.key]) ? (v - Number(prevRow[c.key])) / Math.abs(Number(prevRow[c.key])) : null) : null;
+          const pol = polarity(c.key);
+          const series = sRows.map((r) => Number(r[c.key]) || 0);
+          const req = drill ? drillFor(result, srcRow, c.key) : null;
+          const isGood = (x: number | null | undefined) => (!x || pol === 0 ? null : x * pol > 0);
+          const good = isGood(chg);
+          const pp = c.format === 'percent';
+          const open = req ? () => drill!(req) : undefined;
+          return (
+            <div key={c.key} className={clsx('kpi-card', req && 'is-link')} style={{ ['--s' as string]: spans[i] }}
+              onClick={open} onKeyDown={open ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } : undefined}
+              role={req ? 'button' : undefined} tabIndex={req ? 0 : undefined} title={req ? 'Show the records behind this number' : undefined}>
+              <div className="kpi-top">
+                <span className="kpi-label">{c.label}</span>
+                {hasPeriod && last && <span className="kpi-when">{fmtPeriod(String(last.period), 'month')}</span>}
+                {req && <ArrowUpRight size={15} className="kpi-go" aria-hidden />}
               </div>
-              <div className="kpi-value mt-3.5 text-[32px] leading-none tabular">
+              <div className="kpi-value">
                 <CountUp value={v} format={(n) => fmt(c.format === 'number' ? Math.round(n) : n, c.format, { compact: c.format === 'currency' && Math.abs(v) >= 1e6 })} />
               </div>
-              <div className="kpi-foot flex flex-wrap items-center gap-1.5 text-[11px]">
-                {chg !== undefined && <span className={clsx('inline-flex items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 py-0.5 font-semibold tabular', pill(chg))}>{arrow(chg)}{fmtChange(chg, c.format === 'percent')}</span>}
-                {chg !== undefined && <span className="whitespace-nowrap text-ink-3">{cmpLabel} {fmt(prev, c.format, { compact: true })}</span>}
-                {mom !== null && <span className={clsx('inline-flex items-center gap-0.5 whitespace-nowrap rounded-full px-1.5 py-0.5 font-medium tabular', pill(mom))}>{arrow(mom)}{fmtChange(mom, c.format === 'percent')} MoM</span>}
-              </div>
+              {(chg !== undefined || mom !== null) && <div className="kpi-cmp">
+                {chg !== undefined && <span className="kpi-cmp-i"><Change v={chg} good={good} pp={pp} /><span>from {fmt(prev, c.format, { compact: true })} {cmpLabel}</span></span>}
+                {mom !== null && <span className="kpi-cmp-i"><Change v={mom} good={isGood(mom)} pp={pp} /><span>on the month before</span></span>}
+              </div>}
+              {series.length > 2 && <div className="kpi-spark"><Sparkline values={series} labels={sRows.map((r) => fmtPeriod(String(r.period), 'month'))} format={(n) => fmt(n, c.format, { compact: true })} height={40} color={good === false ? 'var(--bad)' : good ? 'var(--good)' : 'var(--accent)'} highlightLast={false} /></div>}
             </div>
-            {series.length > 2 ? <div className="kpi-spark"><Sparkline values={series} labels={sRows.map((r) => fmtPeriod(String(r.period), 'month'))} format={(n) => fmt(n, c.format, { compact: true })} height={46} color={good === false ? 'var(--series-8)' : good ? 'var(--series-3)' : 'var(--accent)'} highlightLast={false} /></div> : <div className="h-4" />}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -78,7 +85,7 @@ export function Insights({ items }: { items: NonNullable<Block['items']> }) {
   const order = { high: 0, medium: 1, low: 2 } as Record<string, number>;
   const sorted = [...items].sort((a, b) => (order[a.priority ?? 'medium'] - order[b.priority ?? 'medium']));
   return (
-    <div className="grid gap-3 md:grid-cols-2">
+    <div className="grid gap-3 md:grid-cols-2 md:[&>:last-child:nth-child(odd)]:col-span-2">
       {sorted.map((it, i) => {
         const k = INSIGHT[it.kind] ?? INSIGHT.observation;
         const Icon = k.icon;

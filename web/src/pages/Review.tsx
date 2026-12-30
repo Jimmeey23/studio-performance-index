@@ -29,6 +29,7 @@ import { fmtDelta, fmtK, tone, type Kpi, type ReportPeriod } from '../lib/report
 import { BRAND } from '../lib/brand';
 import { InteractiveChart } from '../components/blocks/Charts';
 import { AdvancedTable } from '../components/blocks/AdvancedTable';
+import { cardSpans } from '../lib/layout';
 import { CountUp, Sparkline } from '../components/Animated';
 import { useDrill, type DrillFilter } from '../lib/drill';
 import { TrainerAvatar } from '../lib/trainers';
@@ -389,8 +390,7 @@ function KpiCard({ k, base, P, i = 0, big }: { k: Kpi; base: Base; P: ReportPeri
     <div className={clsx('epr-kpi epr-rv', big && 'big')} style={{ transitionDelay: `${i * 45}ms` }} title={`${k.description}${d ? ' — click for the records behind this number' : ''}`} {...clickable(d ? () => d.kpi(k) : undefined)}>
       <div className="epr-kpi-l">{k.label}</div>
       <div className="epr-kpi-v">{k.value === null ? '—' : <CountUp value={k.value} format={(n) => fmtK(n, k.format)} />}</div>
-      <Delta k={k} base={base} P={P} />
-      <div className="epr-kpi-ref">{base === 'prev' ? P.prevLabel : base === 'ytd' ? P.ytdLabel : P.lyLabel}: <b>{fmtK(ref, k.format)}</b></div>
+      <div className="epr-kpi-cmp"><Delta k={k} base={base} P={P} /><span className="epr-kpi-ref">from <b>{fmtK(ref, k.format)}</b></span></div>
       {ctx && <div className={clsx('epr-kpi-ctx', ctx.t)}>{ctx.text}</div>}
       {vals.length > 2 && <div className="epr-kpi-spark"><Sparkline values={vals} height={28} color={t > 0 ? 'var(--epr-good)' : t < 0 ? 'var(--epr-bad)' : 'var(--accent)'} format={(n) => fmtK(n, k.format)} /></div>}
     </div>
@@ -540,15 +540,14 @@ function TableCard({ t, note, loading, part, rows = 10 }: { t: Table; note?: str
     </div>
   );
 }
-/** KPI grid that never leaves empty slots: picks a column count that divides evenly, otherwise stretches the last card. */
+/** KPI grid that never leaves empty slots: cards are spread evenly over full rows. */
 function KpiGrid({ kpis, base, P }: { kpis: Kpi[]; base: Base; P: ReportPeriod }) {
-  const n = kpis.length; if (!n) return null;
-  const cols = n <= 4 ? n : [4, 3, 5, 6].find((c) => n % c === 0 && n / c <= 3) ?? 4;
-  const rem = n % cols; const span = rem ? cols - rem + 1 : 1;
+  if (!kpis.length) return null;
+  const spans = cardSpans(kpis.length);
   return (
-    <div className={clsx('epr-grid-k', n % 2 && 'odd')} style={{ ['--cols' as string]: cols }}>
-      {kpis.map((k, i) => <div key={k.id} className="epr-kslot" style={i === n - 1 && span > 1 ? { gridColumn: `span ${span}` } : undefined}><KpiCard k={k} base={base} P={P} i={i} /></div>)}
-    </div>
+    <div className="epr-grid-k kpi-wrap"><div className="kpi-grid">
+      {kpis.map((k, i) => <div key={k.id} className="epr-kslot" style={{ ['--s' as string]: spans[i] }}><KpiCard k={k} base={base} P={P} i={i} /></div>)}
+    </div></div>
   );
 }
 /** Full board scorecard — every headline metric against all three baselines. */
