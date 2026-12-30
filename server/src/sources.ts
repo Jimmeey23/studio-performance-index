@@ -24,20 +24,31 @@ export interface SourceSpec {
 
 export const SOURCES: SourceSpec[] = [
   {
-    key: 'sales_raw',
-    name: 'Sales - Raw',
-    spreadsheetId: '1HbGnJk-peffUp7XoXSlsL55924E9yUt8cP_h93cdTT0',
+    key: 'sales_analytics',
+    name: 'Sales Analytics',
+    spreadsheetId: '1YFm3HZWyWsoDejKM5vloNouIYhbZX9RBfCkiy4giX_c',
     tabs: [
       { tab: 'Sales', table: 'sales', role: 'fact', chunkRows: 20000,
         required: ['Sale Item ID', 'Payment Date (IST)', 'Calculated Location', 'Member ID', 'Payment Value (Incl VAT)', 'Payment VAT', 'Payment Value (Excl VAT)',
           'Discount Value (Excl VAT)', 'Paid In Money Credits', 'Refunded', 'Payment Status', 'Sold By', 'Sale Reference', 'Host ID', 'Product', 'Main Category', 'Product Group'],
         description: 'Momence sale-item ledger. One row per sale item (Sale Item ID), including migrated and complimentary records that carry no payment. Source of truth for revenue.' },
+    ],
+    ignoredTabs: [
+      { tab: 'Pivot Table *', reason: 'Derived pivots — recomputed from the ledger instead.' },
+    ],
+  },
+  {
+    key: 'sales_raw',
+    name: 'Sales - Raw',
+    spreadsheetId: '1HbGnJk-peffUp7XoXSlsL55924E9yUt8cP_h93cdTT0',
+    tabs: [
       { tab: 'Memberships', table: 'products', role: 'dimension',
         description: 'Momence membership/package catalog (price, duration, credits, intro-offer flag).' },
       { tab: 'Pricing Bengaluru', table: 'pricing_blr', role: 'reference',
         description: 'Bengaluru price list (pre/post tax, validity, sessions).' },
     ],
     ignoredTabs: [
+      { tab: 'Sales', reason: 'Plain Momence export without refunds or full categories — Sales Analytics is canonical (would double count revenue).' },
       { tab: 'Late Cancellations', reason: 'Duplicate of Day End Report - Part 1 › Late Cancellations (Part 1 is canonical: longer history).' },
       { tab: 'Meta CAPI Log', reason: 'Technical log of conversions sent to Meta; not a business record.' },
       { tab: 'Bengaluru', reason: 'Presentation copy of the catalog; Memberships tab is canonical.' },
@@ -99,7 +110,7 @@ export const SOURCES: SourceSpec[] = [
     ignoredTabs: [
       { tab: 'Meta_Daily_Data', reason: 'Values sit one column left of their headers (spend is under final_url, impressions under spend). Replaced by pm_index.' },
       { tab: 'Attribution_*', reason: 'Derived attribution working tabs; pm_index is the source for ad data.' },
-      { tab: 'Sales', reason: 'Older partial copy of the sales ledger — Sales - Raw is canonical (would double count revenue).' },
+      { tab: 'Sales', reason: 'Older partial copy of the sales ledger — Sales Analytics is canonical (would double count revenue).' },
       { tab: 'Customer Notes', reason: 'Free-text staff notes; excluded from analytics (privacy, no metric value).' },
       { tab: 'Sheet57', reason: 'Scratch values with no headers.' },
       { tab: 'Sheet61', reason: 'Broken lookups (#REF!).' },

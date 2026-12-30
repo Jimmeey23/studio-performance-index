@@ -61,7 +61,7 @@ export async function discountAnalysis(req: { start: string; end: string; locati
   const c = (key: string, label: string, format: string, kind = 'metric') => ({ key, label, kind, format });
   const rows = split.map((r) => ({ ...r, ...(beh[String(r.grp)] ?? {}) }));
   const mk = (title: string, columns: ReturnType<typeof c>[], rws: Record<string, unknown>[], note: string) => ({ id: `xt${crypto.randomUUID().slice(0, 6)}`, title, note,
-    result: { id: 'r_' + crypto.randomUUID().slice(0, 10), kind: 'discounts', sql: [], title, columns, rows: rws, sources: ['Sales - Raw › Sales (fct_sales)'], notes: [], definitions: [], checks: [], verified: true, rowCount: rws.length } });
+    result: { id: 'r_' + crypto.randomUUID().slice(0, 10), kind: 'discounts', sql: [], title, columns, rows: rws, sources: ['Sales Analytics › Sales (fct_sales)'], notes: [], definitions: [], checks: [], verified: true, rowCount: rws.length } });
   return {
     verdict: verdictLabel, kpis,
     tables: [

@@ -107,7 +107,7 @@ export const MODELS: ModelDef[] = [
     name: 'fct_sales',
     grain: 'One row per paid sale item (sale_item_id)',
     description: 'Revenue ledger. gross_amount = cash collected incl. GST: item value less money credits redeemed and any part refund. net_amount = the same excl. GST. item_value = full price charged, however it was settled. Migrated / complimentary records (no payment value) and fully refunded items are in stg_sales_excluded.',
-    sourceOfTruth: 'Sales - Raw › Sales',
+    sourceOfTruth: 'Sales Analytics › Sales',
     raw: { s: 'raw_sales' },
     key: 'sale_item_id',
     sql: (r) => `

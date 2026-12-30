@@ -210,7 +210,8 @@ pricing = pd.DataFrame([{'Name': p[0], 'Host Id': '33905', 'Price': round(p[2] /
 sales_df = pd.DataFrame(sales)
 # inject one exact duplicate row (real-world export quirk) to test de-duplication
 sales_df = pd.concat([sales_df, sales_df.iloc[[5]]], ignore_index=True)
-write('Sales - Raw.xlsx', {'Sales': sales_df, 'Memberships': products_df, 'Pricing Bengaluru': pricing, 'Pivot Table 24': pd.DataFrame({'x': [1]})})
+write('Sales Analytics.xlsx', {'Sales': sales_df, 'Pivot Table 1': pd.DataFrame({'x': [1]})})
+write('Sales - Raw.xlsx', {'Memberships': products_df, 'Pricing Bengaluru': pricing, 'Pivot Table 24': pd.DataFrame({'x': [1]})})
 
 # ---------- Part 4 Checkins ----------
 ck = []

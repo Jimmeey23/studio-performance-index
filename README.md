@@ -37,7 +37,7 @@ For development with hot reload: `npm run dev` (web on :5173, API on :8787).
 **2. Google Sheets (live refresh).**
 1. In Google Cloud Console, create a project, enable the **Google Sheets API** and **Google Drive API**.
 2. Create a service account and download its JSON key to `server/config/service-account.json`.
-3. Share each of the 8 spreadsheets with the service account's email (Viewer).
+3. Share each of the 9 spreadsheets with the service account's email (Viewer).
 4. Settings › "Sync from Google Sheets" (or `npm run sync`). After that it syncs every `SYNC_INTERVAL_MINUTES`.
 
 The sync is incremental. A spreadsheet whose Drive modified-time hasn't changed is skipped. A tab whose content hash is unchanged isn't reloaded. Only models downstream of changed tabs are rebuilt. Each run logs inserted, removed and unchanged rows.
@@ -50,7 +50,8 @@ You don't need Google access to get going: Settings › "Upload .xlsx exports" (
 
 | Workbook | Tabs used → model | Source of truth for |
 |---|---|---|
-| Sales - Raw | Sales → `fct_sales`; Memberships → `dim_product`; Pricing Bengaluru | Revenue, transactions, paying clients, discounts, associates |
+| Sales Analytics | Sales → `fct_sales` | Revenue, transactions, paying clients, discounts, refunds, associates |
+| Sales - Raw | Memberships → `dim_product`; Pricing Bengaluru | Product catalog |
 | Day End Report - Part 1 | New → `fct_new_clients`; Late Cancellations; Payroll → `fct_teacher_month` | New clients, trial conversion, retention, teacher stats |
 | Day End Report - Part 3 | Sessions → `fct_sessions`; VC → `fct_member_month` | Classes, capacity, fill rate, class averages |
 | Day End Report - Part 4 | Checkins → `fct_checkins` | Visits and bookings from 2024 |

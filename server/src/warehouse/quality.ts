@@ -66,7 +66,7 @@ export async function runQualityChecks(db: Db): Promise<QualityRow[]> {
     const [raw, kept, excluded] = [await n('raw_sales'), await n('fct_sales'), await n('stg_sales_excluded')];
     const dup = raw - kept - excluded;
     push({ check_id: 'sales_rows', severity: 'info', area: 'fct_sales', value: kept, detail: `${raw} sales records = ${kept} paid items + ${excluded} without revenue (reasons below) + ${dup} duplicates removed.` });
-    if (dup > 0) push({ check_id: 'sales_duplicates', severity: 'warning', area: 'fct_sales', value: dup, detail: `${dup} rows in Sales - Raw repeat a Sale Item ID. They are removed here, but should be cleaned up in the sheet.` });
+    if (dup > 0) push({ check_id: 'sales_duplicates', severity: 'warning', area: 'fct_sales', value: dup, detail: `${dup} rows in Sales Analytics repeat a Sale Item ID. They are removed here, but should be cleaned up in the sheet.` });
     for (const r of await db.all(`select reason, count(*) n, sum(gross_amount) amt from stg_sales_excluded group by 1 order by 2 desc`)) {
       push({ check_id: `sales_excluded:${r.reason}`, severity: 'info', area: 'fct_sales', value: Number(r.n), detail: `${r.n} sale items excluded — ${r.reason} (₹${Math.round(Number(r.amt) || 0).toLocaleString('en-IN')}).` });
     }

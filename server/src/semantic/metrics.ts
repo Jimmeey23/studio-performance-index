@@ -108,7 +108,7 @@ const PRODUCT_FAMILY = `case when category = 'Intro Offers' then 'Newcomer offer
 export const MODELS: SemanticModel[] = [
   {
     id: 'sales', table: 'fct_sales', label: 'Sales', timeColumn: 'payment_ts', timeLabel: 'payment date',
-    source: 'Sales - Raw › Sales',
+    source: 'Sales Analytics › Sales',
     dims: {
       location: 'location', city: 'city', category: 'category', product_group: 'product_group', product: 'product', sold_by: 'sold_by',
       payment_method: 'payment_method', discount_code: 'discount_code', membership: 'product',

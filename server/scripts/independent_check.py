@@ -40,7 +40,7 @@ def loc(x):
 res = {'period': [START, END]}
 
 # 1. Revenue
-sales = read('Sales - Raw.xlsx', 'Sales')
+sales = read('Sales Analytics.xlsx', 'Sales')
 sales = sales[(sales['Payment Status'].str.lower() == 'succeeded') & (sales['Payment Value (Incl VAT)'].str.strip() != '')]
 sales = sales[~((sales['Refunded'].map(num) > 0) & (sales['Refunded'].map(num) >= sales['Payment Value (Incl VAT)'].map(num) - 1))]
 sales = sales.drop_duplicates('Sale Item ID', keep='last')
