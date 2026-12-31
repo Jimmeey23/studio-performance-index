@@ -10,7 +10,7 @@ import {
 import clsx from 'clsx';
 import type { Column, Result, Format } from '../../lib/types';
 import { fmt, fmtChange, fmtPeriod } from '../../lib/format';
-import { useCatalog, usePolarity } from '../../lib/catalog';
+import { useCatalog, usePolarity, useJudge } from '../../lib/catalog';
 import { TrainerName, isTrainerKey } from '../../lib/trainers';
 import { drillFor, useDrill } from '../../lib/drill';
 import { api } from '../../lib/api';
@@ -126,15 +126,14 @@ export function AdvancedTable({ result: raw, columns: only, view: initial, group
 
 /* ───────────────────────────── shared cell renderer ───────────────────────────── */
 function useRenderValue(result: Result) {
-  const polarity = usePolarity();
+  const { judge } = useJudge(result);
   const grain = (result.spec?.grain as string) ?? 'month';
   return (c: Column, v: unknown, row?: Row): ReactNode => {
     if (c.kind === 'change') {
       const metricKey = c.key.replace(/__chg$/, '');
       const pp = result.columns.find((x) => x.key === metricKey)?.format === 'percent' || row?.format === 'percent';
-      const pol = row?.metric_id ? polarity(String(row.metric_id)) : polarity(metricKey);
-      const n = Number(v);
-      const tone = v === null || v === undefined || !isFinite(n) || n === 0 || pol === 0 ? 'text-ink-2' : n * pol > 0 ? 'text-good' : 'text-bad';
+      const j = judge(metricKey, v, row);
+      const tone = j === 0 ? 'text-ink-2' : j > 0 ? 'text-good' : 'text-bad';
       const bg = tone === 'text-good' ? 'bg-good/8' : tone === 'text-bad' ? 'bg-bad/8' : '';
       return <span className={clsx('tabular rounded px-1 py-0.5 text-[12px] font-medium', tone, bg)}>{fmtChange(v, pp)}</span>;
     }
@@ -508,7 +507,7 @@ function labelOf(result: Result, r: Row) {
 }
 function RankedView({ result, lead }: { result: Result; lead?: ReactNode }) {
   const additive = useAdditive();
-  const polarity = usePolarity();
+  const { judge } = useJudge(result);
   const cd = useCellDrill(result);
   const metrics = result.columns.filter((c) => c.kind === 'metric');
   const [mk, setMk] = useState(metrics[0]?.key);
@@ -537,7 +536,7 @@ function RankedView({ result, lead }: { result: Result; lead?: ReactNode }) {
           const v = Number(r[m.key]) || 0;
           cum += v;
           const chg = r[`${m.key}__chg`] as number | null | undefined;
-          const pol = polarity(m.key);
+          const j = judge(m.key, chg, r);
           return (
             <div key={i} onClick={cd.canKey(m.key) ? () => cd.open(r, m.key) : undefined} className={clsx('group relative grid grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-3 border-t border-line/70 px-3 py-2 first:border-t-0', cd.canKey(m.key) && 'cursor-pointer hover:bg-accent-soft/40')}>
               <div className={clsx('flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold tabular', i < 3 && dir === 'desc' ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2')}>{i + 1}</div>
@@ -550,7 +549,7 @@ function RankedView({ result, lead }: { result: Result; lead?: ReactNode }) {
                 <div className="text-sm font-semibold tabular">{fmt(v, m.format)}</div>
                 <div className="flex justify-end gap-2 text-[11px] tabular text-ink-3">
                   {add && total ? <span>{((v / total) * 100).toFixed(1)}% · cum {((cum / total) * 100).toFixed(0)}%</span> : null}
-                  {hasChg && chg !== null && chg !== undefined && <span className={clsx(pol === 0 ? '' : chg * pol > 0 ? 'text-good' : 'text-bad')}>{fmtChange(chg, m.format === 'percent')}</span>}
+                  {hasChg && chg !== null && chg !== undefined && <span className={clsx(j === 0 ? '' : j > 0 ? 'text-good' : 'text-bad')}>{fmtChange(chg, m.format === 'percent')}</span>}
                 </div>
               </div>
             </div>
@@ -673,17 +672,19 @@ function StatsView({ result }: { result: Result }) {
 /* ───────────────────────────── Month-on-month (months as columns, newest left) ───────────────────────────── */
 function MomTable({ result, only, lead }: { result: Result; only?: string[]; lead?: ReactNode }) {
   const cd = useCellDrill(result);
-  const polarity = usePolarity();
+  const { judge } = useJudge(result);
   const additive = useAdditive();
   const [showLY, setShowLY] = useState(true);
   const [heat, setHeat] = useState(true);
   const dim = result.columns.find((c) => c.kind === 'dimension');
   const metrics = result.columns.filter((c) => c.kind === 'metric' && (!only?.length || only.includes(c.key)));
   const hasLY = result.columns.some((c) => c.kind === 'comparison');
-  const months = [...new Set(result.rows.map((r) => String(r.period)))].sort((a, b) => b.localeCompare(a)); // newest first
-  const partial = new Set(result.rows.filter((r) => r.__partial).map((r) => String(r.period)));
+  // analyses name their month column differently (metrics: period, renewals and win-backs: grp)
+  const pk = result.columns.find((c) => c.kind === 'period')?.key ?? 'period';
+  const months = [...new Set(result.rows.map((r) => String(r[pk])))].sort((a, b) => b.localeCompare(a)); // newest first
+  const partial = new Set(result.rows.filter((r) => r.__partial).map((r) => String(r[pk])));
   const dimVals = dim ? [...new Set(result.rows.map((r) => String(r[dim.key])))] : [''];
-  const cell = new Map(result.rows.map((r) => [`${dim ? r[dim.key] : ''}\u0001${r.period}`, r]));
+  const cell = new Map(result.rows.map((r) => [`${dim ? r[dim.key] : ''}\u0001${r[pk]}`, r]));
 
   type Line = { key: string; label: string; sub?: string; kind: 'metric' | 'ly' | 'chg'; metric: Column; dimVal: string; values: unknown[]; total: unknown; group?: boolean };
   const lines: Line[] = [];
@@ -742,14 +743,14 @@ function MomTable({ result, only, lead }: { result: Result; only?: string[]; lea
                   <td className={clsx('sticky bg-surface px-3 py-1.5 whitespace-nowrap', dim ? 'left-[140px]' : 'left-0', l.kind === 'metric' ? 'font-medium' : 'pl-6 text-xs text-ink-3')}>{l.label}</td>
                   {l.values.map((v, j) => {
                     const n = Number(v);
-                    const pol = polarity(l.metric.key);
+                    const verdict = l.kind === 'chg' ? judge(l.metric.key, v, { period: months[j] }) : 0;
                     const bg = heat && l.kind === 'metric' && isFinite(n) && rg[1] > rg[0] ? `color-mix(in srgb, var(--accent) ${Math.round(((n - rg[0]) / (rg[1] - rg[0])) * 24)}%, transparent)` : undefined;
                     const dkey = l.kind === 'ly' ? `${l.metric.key}__prev` : l.metric.key;
                     const can = l.kind !== 'chg' && v !== null && cd.canKey(dkey);
                     const src = cell.get(`${l.dimVal}\u0001${months[j]}`);
                     return (
                       <td key={j} style={{ background: bg }} onClick={can ? () => cd.open(src ?? null, dkey, { period: months[j], ...(dim ? { [dim.key]: src?.[dim.key] ?? l.dimVal } : {}) }) : undefined} className={clsx('whitespace-nowrap px-3 py-1.5 text-right tabular', l.kind === 'ly' && 'text-xs text-ink-3', partial.has(months[j]) && 'italic', can && 'drill-cell cursor-pointer')}>
-                        {l.kind === 'chg' ? <span className={clsx('text-xs font-medium', v === null || !isFinite(n) || n === 0 || pol === 0 ? 'text-ink-3' : n * pol > 0 ? 'text-good' : 'text-bad')}>{fmtChange(v, l.metric.format === 'percent')}</span> : fmt(v, l.metric.format)}
+                        {l.kind === 'chg' ? <span className={clsx('text-xs font-medium', verdict === 0 ? 'text-ink-3' : verdict > 0 ? 'text-good' : 'text-bad')}>{fmtChange(v, l.metric.format === 'percent')}</span> : fmt(v, l.metric.format)}
                       </td>
                     );
                   })}
@@ -805,6 +806,8 @@ function useRegroup(base: Result) {
 }
 
 /* ───────────────────────────── Pivot (choose rows × columns × value) ───────────────────────────── */
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const byWeekday = (a: string, b: string) => (WEEKDAYS.includes(a) && WEEKDAYS.includes(b) ? WEEKDAYS.indexOf(a) - WEEKDAYS.indexOf(b) : a < b ? -1 : a > b ? 1 : 0);
 function PivotView({ result: base, lead }: { result: Result; lead?: ReactNode }) {
   const rg = useRegroup(base);
   const result = rg.result;
@@ -821,8 +824,9 @@ function PivotView({ result: base, lead }: { result: Result; lead?: ReactNode })
   const rCol = axes.find((c) => c.key === rk), cCol = axes.find((c) => c.key === ck);
   const lab = (c: Column | undefined, v: string) => (c?.kind === 'period' ? fmtPeriod(v, (result.spec?.grain as string) ?? 'month') : v || '(blank)');
   let colVals = [...new Set(result.rows.map((r) => String(r[ck])))];
-  colVals = cCol?.kind === 'period' ? colVals.sort((a, b) => b.localeCompare(a)) : colVals.sort();
+  colVals = cCol?.kind === 'period' ? colVals.sort((a, b) => b.localeCompare(a)) : colVals.sort(byWeekday);
   const rowVals = [...new Set(result.rows.map((r) => String(r[rk])))];
+  if (rk === 'day_of_week') rowVals.sort(byWeekday);
   const rawOf = (k: string, sv: string) => { const hit = result.rows.find((r) => String(r[k]) === sv); return hit ? hit[k] : sv; };
   const map = new Map<string, number>();
   const cnt = new Map<string, number>();
@@ -846,7 +850,7 @@ function PivotView({ result: base, lead }: { result: Result; lead?: ReactNode })
             <thead className="bg-surface-2"><tr>
               <th className="sticky left-0 bg-surface-2 px-3 py-2 text-left text-[11px] font-medium uppercase tracking-wide text-ink-3">{rCol?.label} \ {cCol?.label}</th>
               {colVals.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 text-right text-[11px] font-medium uppercase tracking-wide text-ink-3">{lab(cCol, c)}</th>)}
-              <th className="border-l border-line px-3 py-2 text-right text-[11px] font-semibold uppercase tracking-wide text-ink-2">{add ? 'Total' : 'Average'}</th>
+              <th className="border-l border-line px-3 py-2 text-right text-[11px] font-semibold uppercase tracking-wide text-ink-2">{add ? 'Total' : 'Simple avg'}</th>
             </tr></thead>
             <tbody>{rowVals.map((r) => {
               const vs = colVals.map((c) => val(`${r}\u0001${c}`));
@@ -861,7 +865,7 @@ function PivotView({ result: base, lead }: { result: Result; lead?: ReactNode })
               );
             })}</tbody>
             <tfoot><tr className="border-t-2 border-line bg-surface-2/70 font-semibold">
-              <td className="sticky left-0 bg-surface-2 px-3 py-2">{add ? 'Total' : 'Average'}</td>
+              <td className="sticky left-0 bg-surface-2 px-3 py-2">{add ? 'Total' : 'Simple avg'}</td>
               {colVals.map((c) => { const vs = rowVals.map((r) => val(`${r}\u0001${c}`)).filter((v): v is number => v !== null); const t = add ? vs.reduce((a, b) => a + b, 0) : vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null; return <td key={c} className="whitespace-nowrap px-3 py-2 text-right tabular">{fmt(t, vCol?.format)}</td>; })}
               <td className="border-l border-line px-3 py-2 text-right tabular">{(() => { const vs = [...map.keys()].map(val).filter((v): v is number => v !== null); return fmt(add ? vs.reduce((a, b) => a + b, 0) : vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null, vCol?.format); })()}</td>
             </tr></tfoot>

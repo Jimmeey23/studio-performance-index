@@ -32,10 +32,11 @@ export default function Settings() {
   const uploadTargets = async (file?: File) => {
     if (!file) return;
     const text = await file.text();
-    const [head, ...lines] = text.trim().split(/\r?\n/);
-    const h = head.toLowerCase().split(',').map((x) => x.trim());
-    const rows = lines.map((l) => { const c = l.split(','); return { month: c[h.indexOf('month')]?.trim(), location: c[h.indexOf('location')]?.trim() || 'All', metric: c[h.indexOf('metric')]?.trim(), target: Number(c[h.indexOf('target')]) }; });
-    await run('Targets', () => api('/api/targets', { method: 'POST', json: { rows } }));
+    await run('Targets', async () => {
+      const r = await api<{ saved: number; skipped: { line: number; reason: string }[] }>('/api/targets', { method: 'POST', json: { csv: text } });
+      const n = r.skipped.length;
+      return n ? { note: `Saved ${r.saved} target rows. ${n} not loaded: ${r.skipped.slice(0, 5).map((x) => `line ${x.line}, ${x.reason}`).join('; ')}${n > 5 ? `; and ${n - 5} more` : ''}.` } : r;
+    });
     setTargets(await api('/api/targets'));
   };
   return (
@@ -45,7 +46,7 @@ export default function Settings() {
 
       <Card className="p-5">
         <div className="font-semibold">Data refresh</div>
-        <p className="mt-1 text-sm text-ink-3">Google sync reads the 7 sheets with the service account; unchanged sheets and tabs are skipped and only affected models are rebuilt. Uploading .xlsx exports works without Google access.</p>
+        <p className="mt-1 text-sm text-ink-3">Google sync reads the 9 sheets with the service account; unchanged sheets and tabs are skipped and only affected models are rebuilt. Uploading .xlsx exports works without Google access.</p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Button variant="primary" disabled={!admin || !!busy} onClick={() => run('Sync', () => api('/api/sync', { method: 'POST', json: {} }))}><CloudDownload size={14} />{busy === 'Sync' ? 'Syncing…' : 'Sync from Google Sheets'}</Button>
           <Button variant="outline" disabled={!admin || !!busy} onClick={() => run('Full sync', () => api('/api/sync', { method: 'POST', json: { force: true } }))}>Force full sync</Button>
@@ -60,7 +61,7 @@ export default function Settings() {
 
       <Card className="p-5">
         <div className="font-semibold">Targets</div>
-        <p className="mt-1 text-sm text-ink-3">Upload a CSV with columns <code className="font-mono text-xs">month,location,metric,target</code> (e.g. <code className="font-mono text-xs">2026-12,Supreme HQ, Bandra,revenue,5500000</code> — quote locations containing commas, or use “All”). Metric ids are listed under Metrics & definitions.</p>
+        <p className="mt-1 text-sm text-ink-3">Upload a CSV with columns <code className="font-mono text-xs">month,location,metric,target</code> (e.g. <code className="font-mono text-xs">2026-12,"Supreme HQ, Bandra",revenue,5500000</code>; use “All” for the whole business). Metric ids are listed under Metrics & definitions.</p>
         <label className={`mt-3 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-3 text-sm text-ink-2 hover:bg-surface-2 ${!admin ? 'pointer-events-none opacity-50' : ''}`}><Upload size={14} />Upload targets CSV<input type="file" accept=".csv" className="hidden" onChange={(e) => uploadTargets(e.target.files?.[0])} /></label>
         <div className="mt-3 text-sm text-ink-2">{targets.length ? `${targets.length} target rows loaded (latest month ${targets[0]?.month?.slice(0, 7)}).` : 'No targets loaded.'}</div>
       </Card>

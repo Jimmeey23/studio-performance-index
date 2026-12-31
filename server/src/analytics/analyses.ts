@@ -327,28 +327,30 @@ export async function renewalAnalysis(input: { start?: string; end?: string; gro
 }
 
 /* ───────────────────────────── Win-backs / lapsed pool ───────────────────────────── */
-export async function winbackAnalysis(input: { start?: string; end?: string; inactive_days?: number; group_by?: 'month' | 'location' }): Promise<AnalysisResult> {
+export async function winbackAnalysis(input: { start?: string; end?: string; inactive_days?: number; group_by?: 'month' | 'location'; locations?: string[] }): Promise<AnalysisResult> {
   const db = await warehouse();
   const n = input.inactive_days ?? loadRules().winback.inactive_days;
   const t = todayIST();
   const start = input.start ?? monthStart(addMonths(t, -6));
   const end = input.end ?? lastDay(addMonths(t, -1));
   const g = input.group_by === 'location' ? `coalesce(location, '(blank)')` : `payment_month`;
-  const sql = `
+  const base = `
     with p as (select sale_id, member_id, payment_ts, payment_month, location, gross_amount from fct_sales
-               where payment_ts between ${sqlString(start)}::timestamp and ${sqlString(end)}::date + interval 1 day),
+               where payment_ts between ${sqlString(start)}::timestamp and ${sqlString(end)}::date + interval 1 day${locFilter('location', input.locations)}),
     lv as (select p.sale_id, max(v.session_ts) as last_visit_before
            from p join fct_visits v on v.member_id = p.member_id and v.attended and v.session_ts < p.payment_ts group by 1),
-    x as (select p.*, lv.last_visit_before, date_diff('day', lv.last_visit_before, p.payment_ts) as gap_days from p join lv using (sale_id))
-    select ${g} as grp, count(distinct member_id) filter (where gap_days >= ${n}) as winback_clients,
+    x as (select p.*, lv.last_visit_before, date_diff('day', lv.last_visit_before, p.payment_ts) as gap_days from p join lv using (sale_id))`;
+  const agg = `count(distinct member_id) filter (where gap_days >= ${n}) as winback_clients,
       sum(gross_amount) filter (where gap_days >= ${n}) as winback_revenue, count(distinct member_id) as returning_buyers,
-      count(distinct member_id) filter (where gap_days >= ${n}) / nullif(count(distinct member_id), 0) as winback_share
-    from x group by 1 order by 1`;
+      count(distinct member_id) filter (where gap_days >= ${n}) / nullif(count(distinct member_id), 0) as winback_share`;
+  const sql = `${base} select ${g} as grp, ${agg} from x group by 1 order by 1`;
+  const totSql = `${base} select ${agg} from x`; // a client who came back in two months counts once
   const rows = await db.all(sql);
+  const totals = (await db.all(totSql))[0];
   const poolSql = `
     select coalesce(home_location, '(blank)') as location, count(*) as lapsed_clients, sum(lifetime_revenue) as lifetime_revenue,
       median(days_since_last_visit) as median_days_inactive
-    from dim_client where days_since_last_visit between ${n} and 365 and lifetime_revenue > 0 group by 1 order by 2 desc`;
+    from dim_client where days_since_last_visit between ${n} and 365 and lifetime_revenue > 0${locFilter('home_location', input.locations)} group by 1 order by 2 desc`;
   const pool = await db.all(poolSql);
   return {
     id: rid(), kind: 'winback', title: 'Win-backs (reactivations)',
@@ -359,7 +361,7 @@ export async function winbackAnalysis(input: { start?: string; end?: string; ina
       { key: 'returning_buyers', label: 'Buyers with prior visits', kind: 'metric', format: 'number' },
       { key: 'winback_share', label: 'Win-back share', kind: 'metric', format: 'percent' },
     ],
-    rows, sql: [sql, poolSql], sources: ['Sales Analytics (fct_sales)', 'Checkins/Bookings (fct_visits)', 'Client master (dim_client)'],
+    rows, totals, sql: [sql, totSql, poolSql], sources: ['Sales Analytics (fct_sales)', 'Checkins/Bookings (fct_visits)', 'Client master (dim_client)'],
     definitions: [{ metric: 'winback', label: 'Win-back', description: `A purchase by a client whose last attended visit was ${n}+ days before the purchase date.` }],
     notes: [`Purchases ${start} → ${end}. Revenue counts every valid sale item in the win-back purchase.`],
     checks: [], verified: true, rowCount: rows.length,

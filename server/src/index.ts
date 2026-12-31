@@ -18,7 +18,8 @@ import { reviewPdf } from './report/pdf.js';
 import { allowedEmail, tooManyAttempts, clearAttempts, ADMIN_NAMES } from './allowlist.js';
 import { loadAppConfig, saveAppConfig, appConfig, defaults as configDefaults, visibleDomains, type AppConfig } from './store/appConfig.js';
 import { MODELS as TIER_MODELS } from './ai/router.js';
-import { catalog, runMetricsQuery, runDrill, QueryError } from './semantic/engine.js';
+import { parseTargets } from './util/targetsCsv.js';
+import { catalog, namesClients, runMetricsQuery, runDrill, QueryError } from './semantic/engine.js';
 import { buildDashboard } from './ai/dashboard.js';
 import { buildReport, getReport, ReportRequestSchema, TOPICS } from './report/build.js';
 import * as reportStore from './report/store.js';
@@ -281,7 +282,7 @@ app.get('/api/results/:id/csv', wrap(async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${(r.title ?? r.id).replace(/[^\w\- ]+/g, '').slice(0, 60) || 'result'}.csv"`);
   res.send('﻿' + csv);
 }));
-app.post('/api/query', wrap(async (req, res) => res.json(await runMetricsQuery(req.body))));
+app.post('/api/query', (req, res, next) => (namesClients(req.body) ? analystUp(req, res, next) : next()), wrap(async (req, res) => res.json(await runMetricsQuery(req.body))));
 /* ── SQL console: read-only queries over curated models (same guard as the assistant's run_sql) ── */
 app.use('/api/sql', analystUp);
 app.get('/api/sql/schema', wrap(async (_req, res) => {
@@ -723,18 +724,17 @@ app.get('/api/targets', wrap(async (_req, res) => {
 app.post('/api/targets', adminOnly, wrap(async (req, res) => {
   const wh = await warehouse();
   await wh.exec(`create table if not exists app_targets(month date, location varchar, metric varchar, target double)`);
-  const rows = (req.body.rows ?? []) as { month: string; location: string; metric: string; target: number }[];
-  let n = 0;
+  const { rows, skipped } = parseTargets(String(req.body?.csv ?? ''));
+  const store = usingPostgres() ? await appDb() : null;
   for (const r of rows) {
-    if (!/^\d{4}-\d{2}/.test(r.month) || !r.metric || !isFinite(Number(r.target))) continue;
-    const month = r.month.slice(0, 7) + '-01';
-    await wh.all(`delete from app_targets where month = ?::date and location = ? and metric = ?`, [month, r.location ?? 'All', r.metric]);
-    await wh.all(`insert into app_targets values (?::date, ?, ?, ?)`, [month, r.location ?? 'All', r.metric, Number(r.target)]);
-    if (usingPostgres()) { const a = await appDb(); await a.all(`delete from app_targets where month = ?::date and location = ? and metric = ?`, [month, r.location ?? 'All', r.metric]); await a.all(`insert into app_targets values (?::date, ?, ?, ?)`, [month, r.location ?? 'All', r.metric, Number(r.target)]); }
-    n++;
+    const key = [r.month, r.location, r.metric];
+    for (const db of store ? [wh, store] : [wh]) {
+      await db.all(`delete from app_targets where month = ?::date and location = ? and metric = ?`, key);
+      await db.all(`insert into app_targets values (?::date, ?, ?, ?)`, [...key, r.target]);
+    }
   }
-  await audit(req.user!.id, 'targets_upload', { rows: n });
-  res.json({ saved: n });
+  await audit(req.user!.id, 'targets_upload', { rows: rows.length, skipped: skipped.length });
+  res.json({ saved: rows.length, skipped });
 }));
 
 /* ── users ────────────────────────────────────────────────────────────── */

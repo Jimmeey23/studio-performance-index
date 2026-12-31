@@ -40,6 +40,9 @@ function locFilter(metrics: string[], f: DashboardFilters, extra: { dimension: s
   return [...(ok ? [{ dimension: 'location', op: 'in' as const, values: f.locations }] : []), ...ex];
 }
 
+/** Classes a slot needs before it is ranked: about half the weeks in the period, between 2 and 6 (the expert's own evidence bar). */
+export const minClasses = (start: string, end: string) => Math.min(6, Math.max(2, Math.round(((Date.parse(end) - Date.parse(start)) / 864e5 + 1) / 14)));
+
 export async function buildWidget(w: Widget, f: DashboardFilters, p: ReturnType<typeof resolvePeriod>) {
   const compare = f.compare === 'none' ? null : f.compare;
   switch (w.type) {
@@ -53,8 +56,10 @@ export async function buildWidget(w: Widget, f: DashboardFilters, p: ReturnType<
     case 'chart':
       if (w.chart === 'pie') return { result: await runMetricsQuery({ metrics: w.metrics, dimensions: w.dimension ? [w.dimension] : [], start: p.start, end: p.end, filters: locFilter(w.metrics, f, w.filters) }) };
       return { result: await runMetricsQuery({ metrics: w.metrics, dimensions: w.dimension ? [w.dimension] : [], grain: w.grain ?? f.grain, start: p.trendStart, end: p.end, filters: locFilter(w.metrics, f, w.filters) }) };
-    case 'table':
-      return { result: await runMetricsQuery({ metrics: w.metrics, dimensions: w.dimensions, start: p.start, end: p.end, compare, filters: locFilter(w.metrics, f, w.filters), sort: { by: w.sort ?? w.metrics[0], dir: 'desc' }, limit: w.limit ?? 50 }) };
+    case 'table': {
+      const n = w.minClasses ? minClasses(p.start, p.end) : 0;
+      return { ...(n ? { title: `${w.title} (held ${n}+ times)` } : {}), result: await runMetricsQuery({ metrics: w.metrics, dimensions: w.dimensions, start: p.start, end: p.end, compare, filters: locFilter(w.metrics, f, w.filters), sort: { by: w.sort ?? w.metrics[0], dir: w.sortDir ?? 'desc' }, limit: w.limit ?? 50, ...(n ? { min: { metric: 'classes', value: n } } : {}) }) };
+    }
     case 'ranking': {
       const ms = [w.metric, ...(w.extra ?? [])];
       return { result: await runMetricsQuery({ metrics: ms, dimensions: [w.dimension], start: p.start, end: p.end, compare, filters: [...locFilter(ms, f, w.filters), { dimension: w.dimension, op: 'not_in', values: ['(blank)'] }], sort: { by: w.metric, dir: 'desc' }, limit: w.limit ?? 10 }) };
@@ -63,7 +68,7 @@ export async function buildWidget(w: Widget, f: DashboardFilters, p: ReturnType<
       return { result: await runMetricsQuery({ metrics: w.metrics, dimensions: w.dimension ? [w.dimension] : [], grain: 'month', start: p.trendStart, end: p.end, compare: 'previous_year', filters: locFilter(w.metrics, f, w.filters) }) };
     case 'analysis': {
       const input: Record<string, unknown> = { ...w.input };
-      if (['cohort_retention', 'renewal_analysis', 'format_overlap'].includes(w.tool) && f.locations.length) input.locations = f.locations;
+      if (['cohort_retention', 'renewal_analysis', 'winback_analysis', 'format_overlap'].includes(w.tool) && f.locations.length) input.locations = f.locations;
       if (['funnel', 'renewal_analysis', 'winback_analysis', 'format_overlap'].includes(w.tool)) { input.start ??= p.start; input.end ??= p.end; }
       if (['forecast', 'funnel', 'detect_anomalies'].includes(w.tool) && f.locations.length) input.filters = [{ dimension: 'location', op: 'in', values: f.locations }];
       const r = await executeTool(w.tool, input);

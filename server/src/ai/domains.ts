@@ -8,7 +8,7 @@ export type Widget = (
   /** With a dimension, every card shows one line per value (e.g. per format) instead of the combined total. */
   | { type: 'kpis'; title: string; metrics: string[]; dimension?: string }
   | { type: 'chart'; title: string; metrics: string[]; dimension?: string; chart: 'line' | 'bar' | 'area' | 'stacked_bar' | 'horizontal_bar' | 'pie'; grain?: 'week' | 'month' | 'quarter'; span?: 1 | 2 }
-  | { type: 'table'; title: string; metrics: string[]; dimensions: string[]; view?: 'table' | 'grouped' | 'ranked' | 'heatmap' | 'pivot' | 'transposed' | 'cards'; limit?: number; span?: 1 | 2; sort?: string }
+  | { type: 'table'; title: string; metrics: string[]; dimensions: string[]; view?: 'table' | 'grouped' | 'ranked' | 'heatmap' | 'pivot' | 'transposed' | 'cards'; limit?: number; span?: 1 | 2; sort?: string; sortDir?: 'asc' | 'desc'; /** leave out rows with too few classes to judge */ minClasses?: boolean }
   | { type: 'mom'; title: string; metrics: string[]; dimension?: string }
   | { type: 'ranking'; title: string; metric: string; dimension: string; extra?: string[]; limit?: number; span?: 1 | 2 }
   | { type: 'analysis'; title: string; tool: 'forecast' | 'funnel' | 'cohort_retention' | 'renewal_analysis' | 'winback_analysis' | 'detect_anomalies' | 'format_overlap'; input: Record<string, unknown>; block: 'forecast_chart' | 'funnel' | 'heatmap' | 'table'; span?: 1 | 2 }
@@ -228,8 +228,8 @@ ${COMMON_METHOD}`,
       { type: 'chart', title: 'Fill rate by location', metrics: ['fill_rate'], dimension: 'location', chart: 'line', span: 2 },
       { type: 'chart', title: 'Check-ins by class type', metrics: ['class_checkins'], dimension: 'class_type', chart: 'stacked_bar' },
       { type: 'chart', title: 'Unsold-seat opportunity', metrics: ['lost_revenue'], dimension: 'location', chart: 'bar' },
-      { type: 'table', title: 'Recurring classes', metrics: ['classes', 'fill_rate', 'class_average', 'empty_classes', 'revenue_per_class'], dimensions: ['recurring_class'], span: 2, limit: 40 },
-      { type: 'table', title: 'Slot heatmap (fill)', metrics: ['fill_rate', 'class_average', 'classes'], dimensions: ['day_of_week', 'hour'], view: 'grouped', span: 2 },
+      { type: 'table', title: 'Weakest recurring classes', metrics: ['fill_rate', 'classes', 'class_average', 'empty_classes', 'revenue_per_class'], dimensions: ['recurring_class'], span: 2, sort: 'fill_rate', sortDir: 'asc', minClasses: true, limit: 200 },
+      { type: 'table', title: 'Slot heatmap (fill)', metrics: ['fill_rate', 'class_average', 'classes'], dimensions: ['day_of_week', 'hour'], view: 'pivot', span: 2, limit: 200 },
       { type: 'ranking', title: 'Formats', metric: 'class_average', dimension: 'class_name', extra: ['classes', 'fill_rate', 'empty_class_rate'], limit: 15 },
       { type: 'table', title: 'Room size', metrics: ['classes', 'capacity', 'fill_rate', 'class_average'], dimensions: ['room_size'] },
       { type: 'table', title: 'Prime vs off-peak', metrics: ['classes', 'fill_rate', 'class_average', 'revenue_per_seat'], dimensions: ['prime_time', 'location'], view: 'grouped' },

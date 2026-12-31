@@ -7,12 +7,12 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Columns3, Search } from 
 import clsx from 'clsx';
 import type { Column, Result } from '../../lib/types';
 import { fmt, fmtChange, fmtPeriod } from '../../lib/format';
-import { usePolarity } from '../../lib/catalog';
+import { useJudge } from '../../lib/catalog';
 
 type Row = Record<string, unknown>;
 
 export function DataTable({ result, columns: only, pageSize = 15, dense }: { result: Result; columns?: string[]; pageSize?: number; dense?: boolean }) {
-  const polarity = usePolarity();
+  const { judge } = useJudge(result);
   const grain = (result.spec?.grain as string) ?? 'month';
   const cols = useMemo(() => {
     const all = result.columns;
@@ -48,9 +48,8 @@ export function DataTable({ result, columns: only, pageSize = 15, dense }: { res
       if (c.kind === 'change') {
         const metricKey = c.key.replace(/__chg$/, '');
         const pp = result.columns.find((x) => x.key === metricKey)?.format === 'percent' || info.row.original.format === 'percent';
-        const pol = info.row.original.metric_id ? polarity(String(info.row.original.metric_id)) : polarity(metricKey);
-        const n = Number(v);
-        const tone = v === null || v === undefined || !isFinite(n) || n === 0 || pol === 0 ? 'text-ink-2' : n * pol > 0 ? 'text-good' : 'text-bad';
+        const j = judge(metricKey, v, info.row.original);
+        const tone = j === 0 ? 'text-ink-2' : j > 0 ? 'text-good' : 'text-bad';
         return <span className={clsx('tabular font-medium', tone)}>{fmtChange(v, pp)}</span>;
       }
       if (c.kind === 'period') return <span className="whitespace-nowrap">{fmtPeriod(String(v ?? ''), grain)}{info.row.original.__partial ? <span className="ml-1.5 rounded bg-warn/10 px-1 text-[10px] text-warn">partial</span> : null}</span>;
@@ -67,7 +66,7 @@ export function DataTable({ result, columns: only, pageSize = 15, dense }: { res
       return <span className="block max-w-[280px] truncate whitespace-nowrap text-ink" title={String(v ?? '')}>{fmt(v, c.format)}</span>;
     },
     meta: { align: c.kind === 'dimension' || c.kind === 'period' ? 'left' : 'right' },
-  })), [cols, maxes, polarity, result.columns, grain]);
+  })), [cols, maxes, judge, result.columns, grain]);
 
   const table = useReactTable({
     data: result.rows, columns: defs, state: { sorting, globalFilter: filter, columnVisibility: visibility },

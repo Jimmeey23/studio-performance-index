@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { warehouse, sqlString } from '../warehouse/db.js';
-import { DIMENSIONS, METRICS, metricById, modelById, type Format } from './metrics.js';
+import { DIMENSIONS, METRICS, metricById, modelById, settling, type Format, type Settling } from './metrics.js';
 import { bucketEnd, comparisonBuckets, comparisonSpan, mergeSpans, type Grain, type Span } from './periods.js';
 
 export const FilterSchema = z.object({
@@ -19,12 +19,14 @@ export const QuerySpecSchema = z.object({
   compare: z.enum(['previous_period', 'previous_year']).nullable().optional(),
   sort: z.object({ by: z.string(), dir: z.enum(['asc', 'desc']).default('desc') }).optional(),
   limit: z.number().int().positive().max(5000).optional(),
+  /** leave out groups below this volume, e.g. slots with too few classes to judge; totals still cover everything */
+  min: z.object({ metric: z.string(), value: z.number() }).optional(),
   include_future: z.boolean().optional(),
   include_imported: z.boolean().optional(),
 });
 export type QuerySpec = z.infer<typeof QuerySpecSchema>;
 
-export interface Column { key: string; label: string; kind: 'period' | 'dimension' | 'metric' | 'comparison' | 'change'; format?: Format | 'date' | 'text' }
+export interface Column { key: string; label: string; kind: 'period' | 'dimension' | 'metric' | 'comparison' | 'change'; format?: Format | 'date' | 'text'; /** changes on periods ending on or after `from` are partly just time */ settles?: Settling }
 export interface Check { name: string; passed: boolean; detail: string }
 /** Exact dates behind the comparison figures of these metrics; byPeriod is keyed by the trend bucket's start date. */
 export interface ComparisonDates { metrics: string[]; start?: string; end?: string; byPeriod?: Record<string, [string, string]> }
@@ -142,6 +144,9 @@ export function compile(spec: QuerySpec, range: Range | ((modelId: string) => Sp
 
 const fmtLabel = (id: string) => metricById.get(id)?.label ?? DIMENSIONS[id]?.label ?? (id === 'period' ? 'Period' : id);
 
+/** True when a request names individual clients. Viewers may see totals and breakdowns, never client records. */
+export const namesClients = (input: unknown): boolean => /"client"/i.test(JSON.stringify(input ?? null)) || !!(input as { include_list?: boolean } | null)?.include_list;
+
 export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
   const spec = QuerySpecSchema.parse(input);
   const db = await warehouse();
@@ -250,6 +255,13 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
     if (spec.dimensions.length && gone) notes.push(`${gone} ${spec.dimensions.map((d) => DIMENSIONS[d].label.toLowerCase()).join(' × ')} value(s) had records in the comparison period but none now; they are not listed but are included in the totals.`);
   }
 
+  if (spec.min) {
+    const { metric, value } = spec.min, all = rows.length;
+    if (!spec.metrics.includes(metric)) throw new QueryError(`min uses "${metric}", which is not one of the metrics asked for.`);
+    rows = rows.filter((r) => Number(r[metric]) >= value);
+    if (rows.length < all) notes.push(`${all - rows.length} of ${all} rows with fewer than ${value} ${fmtLabel(metric).toLowerCase()} are left out; totals include them.`);
+  }
+
   // Sorting & limiting
   const sortBy = spec.sort?.by ?? (spec.grain !== 'all' ? 'period' : spec.metrics[0]);
   const dir = spec.sort?.dir ?? (sortBy === 'period' ? 'asc' : 'desc');
@@ -288,7 +300,8 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
   for (const d of spec.dimensions) columns.push({ key: d, label: DIMENSIONS[d].label, kind: 'dimension', format: 'text' });
   for (const id of spec.metrics) {
     const mt = metricById.get(id)!;
-    columns.push({ key: id, label: mt.label, kind: 'metric', format: mt.format });
+    const settles = settling(id);
+    columns.push({ key: id, label: mt.label, kind: 'metric', format: mt.format, ...(settles ? { settles } : {}) });
     if (spec.compare) {
       columns.push({ key: `${id}__prev`, label: `${mt.label} (${spec.compare === 'previous_year' ? 'LY' : 'prev'})`, kind: 'comparison', format: mt.format });
       columns.push({ key: `${id}__chg`, label: mt.format === 'percent' ? 'Δ pp' : 'Δ %', kind: 'change', format: mt.format === 'percent' ? 'percent' : 'percent' });

@@ -23,6 +23,7 @@ export interface ModelDef {
   sql: (r: BusinessRules) => string;
   key?: string;                // unique key expression, verified after build
   optional?: boolean;          // skip silently if raw table missing
+  empty?: string;              // built instead when a raw table was never loaded or the first build fails, so models that depend on this one still build
 }
 
 const inList = (xs: string[]) => xs.map((x) => sqlString(x.toLowerCase())).join(', ');
@@ -89,6 +90,9 @@ const SALES_VALID = (r: BusinessRules) => `sale_item_id is not null and payment_
         and payment_status in (${inList(r.revenue.valid_payment_statuses)})
         and not (refund_amount > 0 and refund_amount >= item_value - 1)`;
 
+/** Online checkout: no seller, or the system label Momence has written since 14 Nov 2026 (card checkouts only, never a person). */
+const SELF_SERVE = `(sold_by_raw is null or lower(sold_by_raw) = 'admin admin')`;
+
 /** Product names differ between tabs ("Studio 4 Class Package" vs "4 Class Package"); this strips the parts that vary. */
 const PRODUCT_KEY = (c: string) => `trim(regexp_replace(lower(${c}), '(^studio |^new studio | membership| package|[.!])', '', 'g'))`;
 
@@ -102,6 +106,45 @@ export const MODELS: ModelDef[] = [
       .map((l) => `(${sqlString(l.location)}, ${l.city ? sqlString(l.city) : 'null'}, ${sqlString(l.type)}, ${sqlString(l.short)})`)
       .join(', ')}) t(location, city, location_type, short_name)`,
     key: 'location',
+  },
+  {
+    name: 'dim_seller',
+    grain: 'One row per seller label used in the Sales sheet (sold_by_raw)',
+    description: 'Puts one name on each associate. The Sales sheet switched from login emails to display names, so the same person appears under both. The name comes from the membership record of the same purchase (same client and amount, within 10 minutes); a label is only renamed when at least 70% of its matches agree, and labels with fewer than 5 matches must also share a word with the name. A login without such records takes the one display name whose first word is the login.',
+    sourceOfTruth: 'Sales Analytics › Sales, Lapsed New › Lapsed',
+    raw: { s: 'raw_sales', x: 'raw_memberships' },
+    key: 'sold_by_raw',
+    empty: 'select null::varchar as sold_by_raw, null::varchar as seller, null::bigint as matches, null::double as agreement where false',
+    sql: () => `
+      with s as (
+        select p57_txt({{s:sold_by}}) as sold_by_raw, p57_txt({{s:member_id}}) as member_id, p57_ts({{s:payment_date_ist}}) as ts, p57_num({{s:payment_value_incl_vat}}) as amount
+        from raw_sales),
+      m as (
+        select distinct p57_txt({{x:sold_by}}) as seller, p57_txt({{x:member_id}}) as member_id, p57_ts({{x:purchase?}}) as ts, p57_num({{x:amount_paid}}) as amount
+        from raw_memberships),
+      pairs as (
+        select s.sold_by_raw, m.seller, count(*) as n
+        from s join m on m.member_id = s.member_id and abs(m.amount - s.amount) < 2 and abs(date_diff('minute', s.ts, m.ts)) <= 10
+        where s.sold_by_raw is not null and m.seller is not null and s.amount > 0
+        group by 1, 2),
+      best as (
+        select sold_by_raw, seller, n as matches, n / sum(n) over (partition by sold_by_raw) as agreement
+        from pairs qualify row_number() over (partition by sold_by_raw order by n desc, seller) = 1),
+      named as (
+        select * from best
+        where agreement >= 0.7 and (matches >= 5
+          or len(list_filter(string_split(lower(seller), ' '), lambda w: length(w) >= 3 and contains(lower(sold_by_raw), w))) > 0)),
+      -- logins with no membership sales: the one display name in the same sheet whose first word is the login
+      logins as (
+        select l.sold_by_raw, min(d.sold_by_raw) as label
+        from (select distinct sold_by_raw from s where contains(sold_by_raw, '@')) l
+        join (select distinct sold_by_raw from s where not contains(sold_by_raw, '@')) d
+          on lower(split_part(d.sold_by_raw, ' ', 1)) = lower(split_part(l.sold_by_raw, '@', 1))
+        where l.sold_by_raw not in (select sold_by_raw from named)
+        group by 1 having count(*) = 1)
+      select * from named
+      union all
+      select g.sold_by_raw, coalesce(n.seller, g.label), null, null from logins g left join named n on n.sold_by_raw = g.label`,
   },
   {
     name: 'fct_sales',
@@ -136,15 +179,16 @@ export const MODELS: ModelDef[] = [
         round(discount_net * gst_factor, 2) as discount_amount, discount_net as discount_amount_excl_gst, discount_code,
         1::double as quantity,
         payment_status, false as is_voided, payment_method, payment_method_detail,
-        coalesce(sold_by_raw, 'Online / self-serve') as sold_by,
-        sold_by_raw is null as is_self_serve,
+        case when ${SELF_SERVE} then 'Online / self-serve' else coalesce(ds.seller, sold_by_raw) end as sold_by,
+        ${SELF_SERVE} as is_self_serve, sold_by_raw as sold_by_login,
         location, coalesce(l.city, sheet_city, p57_host_city(host_id)) as city, host_id,
         product, category, product_group, class_format, purchase_stage, membership_type, payment_item
       from paid
       left join dim_location l using (location)
+      left join dim_seller ds using (sold_by_raw)
       qualify row_number() over (partition by sale_item_id order by _row_num desc) = 1
       ) dedup`,
-    deps: ['dim_location'],
+    deps: ['dim_location', 'dim_seller'],
   },
   {
     name: 'stg_sales_excluded',
@@ -267,7 +311,7 @@ export const MODELS: ModelDef[] = [
   {
     name: 'fct_sessions',
     grain: 'One row per scheduled class (session_id)',
-    description: 'Class-level capacity, bookings, check-ins and revenue. Class name = the sheet\'s Class column (Session Name kept as session_title). is_past separates delivered classes from future schedule.',
+    description: 'Class-level capacity, bookings, check-ins and revenue. Class name = the sheet\'s Class column (Session Name kept as session_title). is_past = the class has been held and its check-ins have arrived: it started before now and no later than the latest class with a check-in. Later classes are still schedule, not empty classes.',
     sourceOfTruth: 'Day End Report - Part 3 › Sessions',
     raw: { x: 'raw_sessions' },
     deps: ['dim_location'],
@@ -288,7 +332,9 @@ export const MODELS: ModelDef[] = [
         from raw_sessions
       )
       select s.* exclude (_row_num), cast(session_ts as date) as session_date, date_trunc('month', session_ts)::date as session_month,
-        l.city, session_ts < (now() at time zone 'Asia/Kolkata') as is_past, checked_in = 0 as is_empty,
+        l.city, session_ts < (now() at time zone 'Asia/Kolkata')
+          and session_ts <= coalesce(max(session_ts) filter (where checked_in > 0 and session_ts < (now() at time zone 'Asia/Kolkata')) over (), session_ts) as is_past,
+        checked_in = 0 as is_empty,
         dayname(session_ts) as day_of_week, strftime(session_ts, '%H:%M') as start_time,
         case when hour(session_ts) < 12 then 'Morning' when hour(session_ts) < 17 then 'Afternoon' else 'Evening' end as time_slot
       from s left join dim_location l using (location)
@@ -374,16 +420,18 @@ export const MODELS: ModelDef[] = [
   {
     name: 'fct_teacher_month',
     grain: 'One row per teacher × location × month',
-    description: 'Teacher payroll aggregates: sessions, customers, paid value. New clients, conversions and retention are counted from fct_new_clients by first-visit teacher, studio and month.',
+    description: 'Teacher payroll aggregates: sessions, customers, paid value. The payroll sheet counts every scheduled class, so classes not held yet (fct_sessions.is_past = false) are taken off sessions and empty sessions. New clients, conversions and retention are counted from fct_new_clients by first-visit teacher, studio and month.',
     sourceOfTruth: 'Day End Report - Part 1 › Payroll',
     raw: { x: 'raw_teacher_month' },
-    deps: ['dim_location', 'fct_new_clients'],
+    deps: ['dim_location', 'fct_new_clients', 'fct_sessions'],
     key: 'teacher_month_key',
     sql: () => `
       with nc as (
         select first_visit_teacher as teacher, first_visit_location as location, cohort_month as month, count(*) as new_clients,
           count(*) filter (where is_converted) as converted, count(*) filter (where is_retained) as retained
         from fct_new_clients where is_new_client and first_visit_teacher is not null group by 1, 2, 3),
+      ahead as (
+        select teacher_id, location, session_month as month, count(*) as n from fct_sessions where not is_past group by 1, 2, 3),
       pay as (
       select md5(coalesce(p57_txt({{x:teacher_id}}),'') || '|' || coalesce(p57_txt(t.{{x:location}}),'') || '|' || coalesce(p57_txt({{x:month_year}}),'')) as teacher_month_key,
         p57_txt({{x:teacher_id}}) as teacher_id, p57_txt({{x:teacher_name}}) as teacher, p57_loc(t.{{x:location}}) as location,
@@ -396,8 +444,12 @@ export const MODELS: ModelDef[] = [
       from raw_teacher_month t left join dim_location l on l.location = p57_loc(t.{{x:location}})
       where p57_txt({{x:teacher_id}}) is not null and p57_month({{x:month_year}}) is not null
       qualify row_number() over (partition by teacher_month_key order by _row_num desc) = 1)
-      select pay.*, coalesce(nc.new_clients, 0) as new_clients, coalesce(nc.converted, 0) as converted, coalesce(nc.retained, 0) as retained
-      from pay left join nc on nc.teacher = pay.teacher and nc.location is not distinct from pay.location and nc.month = pay.month`,
+      select pay.* replace (
+          greatest(pay.sessions - coalesce(ahead.n, 0), pay.non_empty_sessions) as sessions,
+          greatest(pay.empty_sessions - coalesce(ahead.n, 0), 0) as empty_sessions),
+        coalesce(nc.new_clients, 0) as new_clients, coalesce(nc.converted, 0) as converted, coalesce(nc.retained, 0) as retained
+      from pay left join nc on nc.teacher = pay.teacher and nc.location is not distinct from pay.location and nc.month = pay.month
+        left join ahead on ahead.teacher_id = pay.teacher_id and ahead.location is not distinct from pay.location and ahead.month = pay.month`,
   },
   {
     name: 'fct_leads',
@@ -670,7 +722,7 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
     const rawTables = Object.values(m.raw);
     const missing = [];
     for (const t of rawTables) if (!(await db.tableExists(t))) missing.push(t);
-    if (missing.length) {
+    if (missing.length && !m.empty) {
       reports.push({ model: m.name, status: 'skipped', error: `missing raw table(s): ${missing.join(', ')}` });
       if (!m.optional) log.warn({ model: m.name, missing }, 'model skipped');
       // keep downstream models working with an empty-but-typed table if it existed before
@@ -690,9 +742,9 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
       || !(await db.tableExists(m.name)) || m.name === 'dim_location';
     if (!upstreamChanged) { reports.push({ model: m.name, status: 'skipped', error: 'unchanged' }); continue; }
     try {
-      let sql = m.sql(rules);
+      let sql = missing.length ? m.empty! : m.sql(rules);
       if (sql.includes('/*UNPIVOT_VC*/')) sql = await unpivotVcSql(db);
-      sql = await resolveTokens(db, m, sql);
+      if (!missing.length) sql = await resolveTokens(db, m, sql);
       await db.exec(`create or replace table ${m.name} as ${sql}`);
       const rows = Number((await db.one(`select count(*) n from ${m.name}`))?.n ?? 0);
       let duplicates = 0;
@@ -702,6 +754,7 @@ export async function buildModels(db: Db, changedRaw?: Set<string>): Promise<Bui
       reports.push({ model: m.name, status: 'built', rows, duplicates, ms: Date.now() - t0 });
     } catch (e) {
       await db.exec(`delete from _model_def where model = ${sqlString(m.name)}`); // try again on the next sync
+      if (m.empty && !(await db.tableExists(m.name))) await db.exec(`create table ${m.name} as ${m.empty}`);
       reports.push({ model: m.name, status: 'error', error: (e as Error).message });
       log.error({ model: m.name, err: (e as Error).message }, 'model build failed');
     }

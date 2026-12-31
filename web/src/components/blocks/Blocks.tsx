@@ -5,7 +5,7 @@ import clsx from 'clsx';
 import { Activity, Grid3x3, Filter, Table2 as TableIcon, LineChart as LineChartIcon, AlertTriangle, ArrowDownRight, ArrowUpRight, BarChart3, CheckCircle2, Eye, Info, Lightbulb, Maximize2, Minus, ShieldAlert, Sparkles, Table2, TrendingUp, Code2, ChevronRight, HelpCircle, CornerDownRight, BookOpen } from 'lucide-react';
 import type { Block, Result } from '../../lib/types';
 import { fmt, fmtChange, fmtPeriod } from '../../lib/format';
-import { usePolarity } from '../../lib/catalog';
+import { useJudge } from '../../lib/catalog';
 import { PivotTable } from './DataTable';
 import { AdvancedTable } from './AdvancedTable';
 import { InteractiveChart, ForecastChart, Heatmap, Funnel, colorFor } from './Charts';
@@ -17,14 +17,16 @@ import { drillFor, useDrill } from '../../lib/drill';
 import { cardSpans, MAX_CARDS } from '../../lib/layout';
 const DataTable = ({ result, pageSize, dense }: { result: Result; pageSize?: number; dense?: boolean; columns?: string[] }) => <AdvancedTable result={result} pageSize={pageSize} compact={dense} />;
 
-function Change({ v, good, pp }: { v: number | null; good: boolean | null; pp: boolean }) {
+const SETTLING = 'Too early to judge: this figure keeps moving after the period ends, so part of the change is only time.';
+const verdict = (j: 1 | -1 | 0) => (j === 0 ? null : j > 0);
+function Change({ v, good, pp, settling }: { v: number | null; good: boolean | null; pp: boolean; settling?: boolean }) {
   const Icon = !v ? Minus : v > 0 ? ArrowUpRight : ArrowDownRight;
-  return <span className={clsx('kpi-chg', good === null ? 'flat' : good ? 'good' : 'bad')}><Icon size={13} strokeWidth={2.4} />{fmtChange(v, pp)}</span>;
+  return <span title={settling ? SETTLING : undefined} className={clsx('kpi-chg', good === null ? 'flat' : good ? 'good' : 'bad')}><Icon size={13} strokeWidth={2.4} />{fmtChange(v, pp)}</span>;
 }
 
 /** One card per metric with a line for every value of a dimension (e.g. Barre / powerCycle / Strength Lab) instead of the combined total. */
 function KpiSplitCards({ result, by }: { result: Result; by: string }) {
-  const polarity = usePolarity();
+  const { judge, settling } = useJudge(result);
   const drill = useDrill();
   const { series: palette } = useThemeColors();
   const cols = result.columns.filter((c) => c.kind === 'metric').slice(0, MAX_CARDS);
@@ -37,7 +39,6 @@ function KpiSplitCards({ result, by }: { result: Result; by: string }) {
       <div className="kpi-grid">
         {cols.map((c, ci) => {
           const max = Math.max(...rows.map((r) => Math.abs(Number(r[c.key]) || 0)));
-          const pol = polarity(c.key);
           return (
             <div key={c.key} className="kpi-card" style={{ ['--s' as string]: spans[ci] }}>
               <div className="kpi-top"><span className="kpi-label">{c.label}</span></div>
@@ -52,7 +53,7 @@ function KpiSplitCards({ result, by }: { result: Result; by: string }) {
                       title={prev === null || prev === undefined ? undefined : `${fmt(prev, c.format)} ${cmpLabel}`}>
                       <span className="n">{names[i]}</span>
                       <span className="v">{fmt(v, c.format, { compact: c.format === 'currency' && Math.abs(v ?? 0) >= 1e5 })}</span>
-                      {chg !== undefined && chg !== null && <Change v={chg} good={!chg || pol === 0 ? null : chg * pol > 0} pp={c.format === 'percent'} />}
+                      {chg !== undefined && chg !== null && <Change v={chg} good={verdict(judge(c.key, chg, r))} settling={settling(c.key, chg, r)} pp={c.format === 'percent'} />}
                       <span className="b"><i style={{ width: `${max ? (Math.abs(v ?? 0) / max) * 100 : 0}%` }} /></span>
                     </button>
                   );
@@ -71,7 +72,7 @@ export function KpiCards({ by, ...p }: { result: Result; metrics?: string[]; ser
 }
 
 function KpiTotalCards({ result, metrics, series: seriesResult }: { result: Result; metrics?: string[]; series?: Result }) {
-  const polarity = usePolarity();
+  const { judge, settling } = useJudge(result);
   const drill = useDrill();
   const all = result.columns.filter((c) => c.kind === 'metric' && (!metrics?.length || metrics.includes(c.key)));
   const cols = all.slice(0, MAX_CARDS), more = all.slice(MAX_CARDS);
@@ -93,10 +94,10 @@ function KpiTotalCards({ result, metrics, series: seriesResult }: { result: Resu
           const chg = src[`${c.key}__chg`] as number | null | undefined;
           const prev = src[`${c.key}__prev`];
           const mom = hasPeriod && prevRow ? (c.format === 'percent' ? v - Number(prevRow[c.key]) : Number(prevRow[c.key]) ? (v - Number(prevRow[c.key])) / Math.abs(Number(prevRow[c.key])) : null) : null;
-          const pol = polarity(c.key);
           const series = sRows.map((r) => Number(r[c.key]) || 0);
           const req = drill ? drillFor(result, srcRow, c.key) : null;
-          const isGood = (x: number | null | undefined) => (!x || pol === 0 ? null : x * pol > 0);
+          const isGood = (x: number | null | undefined) => verdict(judge(c.key, x, srcRow));
+          const wait = settling(c.key, chg ?? mom, srcRow);
           const good = isGood(chg);
           const pp = c.format === 'percent';
           const open = req ? () => drill!(req) : undefined;
@@ -106,7 +107,7 @@ function KpiTotalCards({ result, metrics, series: seriesResult }: { result: Resu
               role={req ? 'button' : undefined} tabIndex={req ? 0 : undefined} title={req ? 'Show the records behind this number' : undefined}>
               <div className="kpi-top">
                 <span className="kpi-label">{c.label}</span>
-                {chg !== undefined ? <Change v={chg} good={good} pp={pp} /> : mom !== null ? <Change v={mom} good={isGood(mom)} pp={pp} /> : null}
+                {chg !== undefined ? <Change v={chg} good={good} pp={pp} settling={wait} /> : mom !== null ? <Change v={mom} good={isGood(mom)} pp={pp} settling={wait} /> : null}
               </div>
               <div className="kpi-value">
                 <CountUp value={v} format={(n) => fmt(c.format === 'number' ? Math.round(n) : n, c.format, { compact: c.format === 'currency' && Math.abs(v) >= 1e6 })} />
@@ -114,6 +115,7 @@ function KpiTotalCards({ result, metrics, series: seriesResult }: { result: Resu
               <div className="kpi-cmp">
                 {chg !== undefined && <span>{fmt(prev, c.format, { compact: true })} {cmpLabel}</span>}
                 {chg === undefined && mom !== null && <span>vs the month before</span>}
+                {wait && <span title={SETTLING}>still settling</span>}
                 {hasPeriod && last && <span>{fmtPeriod(String(last.period), 'month')}</span>}
               </div>
               {series.length > 2 && <div className="kpi-spark"><Sparkline values={series} labels={sRows.map((r) => fmtPeriod(String(r.period), 'month'))} format={(n) => fmt(n, c.format, { compact: true })} height={34} color="var(--kpi-line)" /></div>}

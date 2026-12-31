@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { Column, Format, Result } from '../../lib/types';
 import { fmt, fmtPeriod } from '../../lib/format';
-import { usePolarity } from '../../lib/catalog';
+import { useJudge } from '../../lib/catalog';
 import { drillFor, useDrill } from '../../lib/drill';
 import { LIGHT_THEME } from '../../lib/echarts';
 import { ChartBlock, colorFor } from '../blocks/Charts';
@@ -105,7 +105,7 @@ function Numbered({ items, tone: tn = 'gold' }: { items: unknown; tone?: 'gold' 
 
 /** Compact printable table; numbers drill on screen. */
 export function ReportDataTable({ t, maxRows = 12, title = true }: { t: ReportTable; maxRows?: number; title?: boolean }) {
-  const polarity = usePolarity();
+  const { judge } = useJudge(t.result);
   const drill = useDrill();
   const r = t.result;
   const grain = (r.spec?.grain as string) ?? 'month';
@@ -128,8 +128,8 @@ export function ReportDataTable({ t, maxRows = 12, title = true }: { t: ReportTa
   };
   const chgCell = (m: Column, row: Record<string, unknown> | null) => {
     const c = (row ? row[`${m.key}__chg`] : r.totals?.[`${m.key}__chg`]) as number | null | undefined;
-    const pol = polarity(m.key);
-    return <td key={`${m.key}c`} className={clsx('num chg', c && pol ? (c * pol > 0 ? 'good' : 'bad') : '')}>{fmtDelta(c, m.format as Format)}</td>;
+    const j = judge(m.key, c, row);
+    return <td key={`${m.key}c`} className={clsx('num chg', j ? (j > 0 ? 'good' : 'bad') : '')}>{fmtDelta(c, m.format as Format)}</td>;
   };
   return (
     <div className="rp-table-wrap">
@@ -191,7 +191,7 @@ function Heatmap({ hm }: { hm: NonNullable<NonNullable<ReportSection['visuals']>
   );
 }
 function MomTable({ result, only }: { result: Result; only?: string[] }) {
-  const polarity = usePolarity();
+  const { judge } = useJudge(result);
   const months = [...new Set(result.rows.map((r) => String(r.period)))].sort((a, b) => b.localeCompare(a));
   const byP = new Map(result.rows.map((r) => [String(r.period), r]));
   const metrics = result.columns.filter((c) => c.kind === 'metric' && (!only || only.includes(c.key)));
@@ -203,8 +203,8 @@ function MomTable({ result, only }: { result: Result; only?: string[] }) {
           <tr className="rp-mom-main"><td className="dim">{m.label}</td>{months.map((p) => <td key={p} className="num">{fmt(byP.get(p)?.[m.key], m.format as Format, { compact: m.format === 'currency' })}</td>)}</tr>
           <tr className="rp-mom-ly"><td className="dim">Last year</td>{months.map((p) => <td key={p} className="num">{fmt(byP.get(p)?.[`${m.key}__prev`], m.format as Format, { compact: m.format === 'currency' })}</td>)}</tr>
           <tr className="rp-mom-chg"><td className="dim">YoY {m.format === 'percent' ? 'Δ pp' : 'Δ %'}</td>{months.map((p) => {
-            const c = byP.get(p)?.[`${m.key}__chg`] as number | null | undefined; const pol = polarity(m.key);
-            return <td key={p} className={clsx('num', c && pol ? (c * pol > 0 ? 'good' : 'bad') : '')}>{fmtDelta(c, m.format as Format)}</td>;
+            const c = byP.get(p)?.[`${m.key}__chg`] as number | null | undefined; const j = judge(m.key, c, byP.get(p));
+            return <td key={p} className={clsx('num', j ? (j > 0 ? 'good' : 'bad') : '')}>{fmtDelta(c, m.format as Format)}</td>;
           })}</tr>
         </Fragment>
       ))}</tbody>

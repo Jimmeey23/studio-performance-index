@@ -661,11 +661,21 @@ export const modelById = new Map(MODELS.map((x) => [x.id, x]));
  *  • Lapses and renewals settle when the 60-day renewal window has closed.
  */
 const SETTLES: { days: number; low: string[]; high?: string[] }[] = [
-  { days: 180, low: ['conversion_rate', 'converted_clients', 'converted_retained_clients', 'retained_clients', 'retention_rate', 'new_client_avg_ltv', 'avg_days_to_convert', 'median_days_to_convert', 'format_conversion_rate', 'format_retention_rate', 'teacher_conversion_rate', 'teacher_retention_rate', 'lead_conversions', 'lead_conversion_rate', 'trial_to_member_rate', 'lead_ltv', 'lead_ltv_per_conversion'] },
+  { days: 180, low: ['conversion_rate', 'converted_clients', 'converted_retained_clients', 'retained_clients', 'retention_rate', 'new_client_avg_ltv', 'avg_days_to_convert', 'median_days_to_convert', 'format_conversion_rate', 'format_retention_rate', 'teacher_conversion_rate', 'teacher_retention_rate', 'lead_conversions', 'lead_conversion_rate', 'trial_to_member_rate', 'lead_ltv', 'lead_ltv_per_conversion',
+    'second_visit_rate', 'client_avg_ltv', 'client_lifetime_visits', 'client_active_months', 'multi_format_rate', 'avg_days_to_second_format'], high: ['zero_return_rate'] },
   { days: 60, low: ['lapsed_memberships', 'lapsed_members', 'lapsed_value', 'memberships_renewed_flag', 'credited_renewals', 'credited_renewal_value'], high: ['grace_memberships', 'grace_members', 'grace_value'] },
 ];
-export function unsettled(metric: string, periodEnd: string, today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)): 'low' | 'high' | undefined {
-  const age = (Date.parse(today) - Date.parse(periodEnd)) / 864e5;
-  for (const s of SETTLES) if (age <= s.days) { if (s.low.includes(metric)) return 'low'; if (s.high?.includes(metric)) return 'high'; }
+export interface Settling { side: 'low' | 'high'; from: string }
+const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+/** Which way a metric still drifts, and the earliest period end that has not settled yet. */
+export function settling(metric: string, today = istToday()): Settling | undefined {
+  for (const s of SETTLES) {
+    const side = s.low.includes(metric) ? 'low' as const : s.high?.includes(metric) ? 'high' as const : undefined;
+    if (side) return { side, from: new Date(Date.parse(today) - s.days * 864e5).toISOString().slice(0, 10) };
+  }
   return undefined;
+}
+export function unsettled(metric: string, periodEnd: string, today = istToday()): 'low' | 'high' | undefined {
+  const s = settling(metric, today);
+  return s && periodEnd >= s.from ? s.side : undefined;
 }

@@ -10,7 +10,7 @@ import { thinkParams, noteThinkingError, markMissing, isNotFound } from './model
 import { currentDomainId, domainById } from './domains.js';
 import { appDb, newId, saveResult, getResult, parseJson, audit } from '../store/app.js';
 import type { AnyResult } from '../analytics/analyses.js';
-import { runMetricsQuery, type QueryResult } from '../semantic/engine.js';
+import { namesClients, runMetricsQuery, type QueryResult } from '../semantic/engine.js';
 import { modelById, metricById } from '../semantic/metrics.js';
 import { log } from '../util/log.js';
 
@@ -263,7 +263,7 @@ export async function answer(opts: {
             pushBlock({ id: newId('b'), type: 'followups', questions: (input.questions as string[] ?? []).slice(0, 3) });
             toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: 'Follow-ups shown.' });
           } else {
-            if (opts.role === 'viewer' && RECORD_LEVEL_TOOLS.has(tu.name)) throw new Error('Not available for the viewer role.');
+            if (opts.role === 'viewer' && (RECORD_LEVEL_TOOLS.has(tu.name) || namesClients(input))) throw new Error('Not available for the viewer role.');
             const { result, data } = await executeTool(tu.name, input);
             if (result) {
               results.set(result.id, result);

@@ -1,5 +1,5 @@
 export type Format = 'currency' | 'number' | 'percent' | 'decimal' | 'days' | 'date' | 'text';
-export interface Column { key: string; label: string; kind: 'period' | 'dimension' | 'metric' | 'comparison' | 'change'; format?: Format }
+export interface Column { key: string; label: string; kind: 'period' | 'dimension' | 'metric' | 'comparison' | 'change'; format?: Format; settles?: { side: 'low' | 'high'; from: string } }
 export interface Check { name: string; passed: boolean; detail: string }
 export interface Result {
   id: string; kind: string; title?: string;
