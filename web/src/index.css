@@ -204,6 +204,14 @@ body { background:
 .kpi-value { margin-top: 12px; font-family: var(--font-display); font-size: 32px; font-weight: 600; line-height: 1.05; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; color: var(--ink); }
 .kpi-cmp { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; margin-top: 8px; font-size: 12px; line-height: 1.4; color: color-mix(in srgb, var(--ink-2) 72%, var(--ink-3)); font-variant-numeric: tabular-nums; }
 .kpi-cmp:empty { display: none; }
+.kpi-split { display: grid; gap: 4px; margin: 10px -8px -6px; }
+.kpi-split button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; padding: 6px 8px; border-radius: 10px; text-align: left; font-variant-numeric: tabular-nums; }
+.kpi-split button:enabled { cursor: pointer; } .kpi-split button:enabled:hover { background: color-mix(in srgb, var(--c) 10%, transparent); }
+.kpi-split button:focus-visible { outline: 2px solid var(--accent); }
+.kpi-split .n { grid-column: 1 / -1; font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.kpi-split .v { font-family: var(--font-display); font-size: 21px; font-weight: 600; line-height: 1.15; letter-spacing: -0.025em; color: var(--ink); }
+.kpi-split .b { grid-column: 1 / -1; height: 4px; border-radius: 9px; background: color-mix(in srgb, var(--ink) 7%, transparent); overflow: hidden; }
+.kpi-split .b i { display: block; height: 100%; border-radius: inherit; background: var(--c); }
 .kpi-chg { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 9px 0 6px; border-radius: 99px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .kpi-chg.good { color: var(--good); background: color-mix(in srgb, var(--good) 11%, transparent); }
 .kpi-chg.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }

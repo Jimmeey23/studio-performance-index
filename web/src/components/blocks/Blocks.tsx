@@ -8,10 +8,11 @@ import { fmt, fmtChange, fmtPeriod } from '../../lib/format';
 import { usePolarity } from '../../lib/catalog';
 import { PivotTable } from './DataTable';
 import { AdvancedTable } from './AdvancedTable';
-import { InteractiveChart, ForecastChart, Heatmap, Funnel } from './Charts';
+import { InteractiveChart, ForecastChart, Heatmap, Funnel, colorFor } from './Charts';
 import { Badge, Drawer, Modal } from '../ui';
 import { CountUp, Sparkline } from '../Animated';
 import { useAsk } from '../../lib/ask';
+import { useThemeColors } from '../../lib/echarts';
 import { drillFor, useDrill } from '../../lib/drill';
 import { cardSpans, MAX_CARDS } from '../../lib/layout';
 const DataTable = ({ result, pageSize, dense }: { result: Result; pageSize?: number; dense?: boolean; columns?: string[] }) => <AdvancedTable result={result} pageSize={pageSize} compact={dense} />;
@@ -21,7 +22,55 @@ function Change({ v, good, pp }: { v: number | null; good: boolean | null; pp: b
   return <span className={clsx('kpi-chg', good === null ? 'flat' : good ? 'good' : 'bad')}><Icon size={13} strokeWidth={2.4} />{fmtChange(v, pp)}</span>;
 }
 
-export function KpiCards({ result, metrics, series: seriesResult }: { result: Result; metrics?: string[]; series?: Result }) {
+/** One card per metric with a line for every value of a dimension (e.g. Barre / powerCycle / Strength Lab) instead of the combined total. */
+function KpiSplitCards({ result, by }: { result: Result; by: string }) {
+  const polarity = usePolarity();
+  const drill = useDrill();
+  const { series: palette } = useThemeColors();
+  const cols = result.columns.filter((c) => c.kind === 'metric').slice(0, MAX_CARDS);
+  const spans = cardSpans(cols.length);
+  const names = result.rows.map((r) => String(r[by])).sort((a, b) => a.localeCompare(b)); // same line order and colour on every card
+  const rows = names.map((n) => result.rows.find((r) => String(r[by]) === n)!);
+  const cmpLabel = result.spec?.compare === 'previous_year' ? 'last year' : 'previous period';
+  return (
+    <div className="kpi-wrap">
+      <div className="kpi-grid">
+        {cols.map((c, ci) => {
+          const max = Math.max(...rows.map((r) => Math.abs(Number(r[c.key]) || 0)));
+          const pol = polarity(c.key);
+          return (
+            <div key={c.key} className="kpi-card" style={{ ['--s' as string]: spans[ci] }}>
+              <div className="kpi-top"><span className="kpi-label">{c.label}</span></div>
+              <div className="kpi-split">
+                {rows.map((r, i) => {
+                  const raw = r[c.key]; const v = raw === null || raw === undefined ? null : Number(raw);
+                  const chg = r[`${c.key}__chg`] as number | null | undefined;
+                  const req = drill && v !== null ? drillFor(result, r, c.key) : null;
+                  const prev = r[`${c.key}__prev`];
+                  return (
+                    <button key={names[i]} type="button" disabled={!req} onClick={req ? () => drill!(req) : undefined} style={{ ['--c' as string]: colorFor(names[i], i, palette) }}
+                      title={prev === null || prev === undefined ? undefined : `${fmt(prev, c.format)} ${cmpLabel}`}>
+                      <span className="n">{names[i]}</span>
+                      <span className="v">{fmt(v, c.format, { compact: c.format === 'currency' && Math.abs(v ?? 0) >= 1e5 })}</span>
+                      {chg !== undefined && chg !== null && <Change v={chg} good={!chg || pol === 0 ? null : chg * pol > 0} pp={c.format === 'percent'} />}
+                      <span className="b"><i style={{ width: `${max ? (Math.abs(v ?? 0) / max) * 100 : 0}%` }} /></span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function KpiCards({ by, ...p }: { result: Result; metrics?: string[]; series?: Result; by?: string }) {
+  return by && p.result.rows.length && by in p.result.rows[0] ? <KpiSplitCards result={p.result} by={by} /> : <KpiTotalCards {...p} />;
+}
+
+function KpiTotalCards({ result, metrics, series: seriesResult }: { result: Result; metrics?: string[]; series?: Result }) {
   const polarity = usePolarity();
   const drill = useDrill();
   const all = result.columns.filter((c) => c.kind === 'metric' && (!metrics?.length || metrics.includes(c.key)));

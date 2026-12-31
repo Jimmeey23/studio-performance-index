@@ -1,5 +1,5 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState } from 'react';
-import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import clsx from 'clsx';
 import { FileText, BookMarked, Database, LogOut, Moon, Plus, Settings as SettingsIcon, Sigma, Sun, TrendingUp, Pin, Trash2, MessageSquare, PanelLeftClose, PanelLeftOpen, LayoutTemplate, ChevronDown, Search, Layers, PenTool, ShieldCheck, Gauge, Terminal } from 'lucide-react';
 import { api } from './lib/api';
@@ -63,7 +63,7 @@ function Shell() {
   }, []);
   const refresh = useCallback(() => { api<Conversation[]>('/api/conversations').then(setConvs).catch(() => {}); }, []);
   useEffect(() => { refresh(); }, [refresh]);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   // a generated review opens as its own full page — no app sidebar, just the report and its controls
   if (/^\/review\/[^/]+/.test(pathname)) return <main className="h-full overflow-hidden"><Suspense fallback={<PageLoad />}><Routes><Route path="/review/:reviewId" element={<Review standalone />} /></Routes></Suspense></main>;
   return (
@@ -73,6 +73,7 @@ function Shell() {
         <Suspense fallback={<PageLoad />}><Routes>
           <Route path="/" element={<Analyst onConversationsChange={refresh} />} />
           <Route path="/c/:id" element={<Analyst onConversationsChange={refresh} />} />
+          {['churn', 'renewals'].map((id) => <Route key={id} path={`/w/${id}`} element={<Navigate to={{ pathname: '/w/churn_renewals', search }} replace />} />)}
           <Route path="/w/:domainId" element={<Domain onConversationsChange={refresh} />} />
           <Route path="/report" element={<Report />} />
           <Route path="/review" element={<Review />} />

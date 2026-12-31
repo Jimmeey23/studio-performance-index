@@ -5,7 +5,8 @@
  */
 type F = { dimension: string; op?: 'in' | 'not_in'; values: string[] };
 export type Widget = (
-  | { type: 'kpis'; title: string; metrics: string[] }
+  /** With a dimension, every card shows one line per value (e.g. per format) instead of the combined total. */
+  | { type: 'kpis'; title: string; metrics: string[]; dimension?: string }
   | { type: 'chart'; title: string; metrics: string[]; dimension?: string; chart: 'line' | 'bar' | 'area' | 'stacked_bar' | 'horizontal_bar' | 'pie'; grain?: 'week' | 'month' | 'quarter'; span?: 1 | 2 }
   | { type: 'table'; title: string; metrics: string[]; dimensions: string[]; view?: 'table' | 'grouped' | 'ranked' | 'heatmap' | 'pivot' | 'transposed' | 'cards'; limit?: number; span?: 1 | 2; sort?: string }
   | { type: 'mom'; title: string; metrics: string[]; dimension?: string }
@@ -150,56 +151,39 @@ ${COMMON_METHOD}`,
     ],
   },
   {
-    id: 'churn', label: 'Churn & win-backs', icon: 'UserMinus',
-    blurb: 'Lapsed memberships, churn rate, value lost, grace-period memberships, the inactive-client pool and reactivations.',
-    expert: `You are the Churn expert — you quantify and reverse lapse.
-KPI tree: Churn = lapsed ÷ (renewed + lapsed) by membership end date; value lost = amount paid on lapsed memberships; win-backs = purchases after 90+ days without a visit.
-Know the data: membership status is Renewed / Lapsed / Grace Period / Active / Frozen / New / Not Activated / (Ineligible). An unrenewed membership is in the Grace Period for 60 days after its end date, and only then Lapsed — always report grace and lapsed counts separately; churn and renewal rates count only memberships whose 60 days have passed. Renewed = a qualifying purchase (paid membership, class pack, single class or session) no later than 60 days after the end date. Complimentary, staff, referral and intro products inflate counts — segment by product family. The lapsed pool comes from the client master (last visit 90–365 days, lifetime revenue > 0).
-Diagnostics: churn by membership type, location and seller; value at risk; grace-period memberships still recoverable (grace_value); inactive-client pool (no visit N+ days — not the same as membership Lapsed) by lifetime value; win-back rate trend; usage before lapse (remaining sessions, last visit).
-Levers: save offers before expiry, win-back campaigns prioritised by LTV, pause/freeze options instead of lapse, associate ownership of high-value lapses.
+    id: 'churn_renewals', label: 'Churn & renewals', icon: 'RefreshCcw',
+    blurb: 'Every ending membership and its outcome: renewed, lapsed or in grace. Plus value lost, sellers, pending renewals and win-backs.',
+    expert: `You are the Churn & Renewals expert — you own what happens to every membership that ends: renewed, still recoverable or lost.
+KPI tree: Memberships ending = renewed + lapsed + grace period + other status. Renewal rate = renewed ÷ (renewed + lapsed) and churn rate = lapsed ÷ (renewed + lapsed), both by membership end date and only for memberships whose 60-day window has closed. Value at stake = amount paid on memberships ending; value lost = amount paid on lapsed memberships; win-backs = purchases after 90+ days without a visit.
+Know the data: membership status is Renewed / Lapsed / Grace Period / Active / Frozen / New / Not Activated / (Ineligible). Renewed = a qualifying purchase (paid membership, class pack, single class or session) no later than 60 days after the end date. An unrenewed membership is in the Grace Period for those 60 days, and only then Lapsed — always report grace and lapsed counts separately. For memberships that ended in the last 60 days quote renewed_so_far_rate and call it provisional. Complimentary, staff, referral and intro products inflate counts — segment by product family. The lapsed pool comes from the client master (last visit 90–365 days, lifetime revenue > 0).
+Diagnostics: renewal and churn by membership type, location, seller and usage; pending renewals in the next 30 days; renewal timing (early vs late) and product (upgrade/downgrade); grace-period memberships still recoverable (grace_value); inactive-client pool (no visit N+ days — not the same as membership Lapsed) by lifetime value; win-back rate trend; usage before lapse (remaining sessions, last visit).
+Levers: 14-day pre-expiry outreach, save offers and pause/freeze options before expiry, upgrade offers for heavy users, auto-renew adoption, associate ownership of renewals and high-value lapses, win-back campaigns prioritised by LTV.
 ${COMMON_METHOD}`,
-    kpis: ['memberships_expiring', 'lapsed_memberships', 'grace_memberships', 'churn_rate', 'lapsed_value', 'grace_value', 'sheet_renewal_rate', 'expiring_value'],
+    kpis: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'sheet_renewal_rate', 'churn_rate', 'lapsed_value', 'grace_value'],
+    // LEGACY_WIDGETS below points at these positions: update it when the order changes
     widgets: [
-      { type: 'kpis', title: 'Headline', metrics: ['memberships_expiring', 'lapsed_memberships', 'grace_memberships', 'churn_rate', 'lapsed_value', 'grace_value', 'sheet_renewal_rate', 'expiring_value'] },
-      { type: 'chart', title: 'Lapsed vs renewed memberships', metrics: ['lapsed_memberships', 'grace_memberships', 'memberships_renewed_flag'], chart: 'stacked_bar', span: 2 },
-      { type: 'chart', title: 'Churn rate by location', metrics: ['churn_rate'], dimension: 'location', chart: 'line' },
-      { type: 'chart', title: 'Lapsed value by product family', metrics: ['lapsed_value'], dimension: 'product_family', chart: 'pie' },
-      { type: 'table', title: 'Churn by membership', metrics: ['memberships_expiring', 'lapsed_memberships', 'grace_memberships', 'churn_rate', 'lapsed_value'], dimensions: ['membership'], span: 2, limit: 25 },
-      { type: 'table', title: 'Churn by location', metrics: ['memberships_expiring', 'lapsed_memberships', 'grace_memberships', 'churn_rate', 'lapsed_value'], dimensions: ['location'] },
-      { type: 'analysis', title: 'Win-backs by month', tool: 'winback_analysis', input: { group_by: 'month' }, block: 'table' },
-      { type: 'mom', title: 'Month-on-month', metrics: ['memberships_expiring', 'lapsed_memberships', 'grace_memberships', 'churn_rate', 'lapsed_value'] },
+      { type: 'kpis', title: 'Headline', metrics: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'sheet_renewal_rate', 'churn_rate', 'lapsed_value', 'grace_value', 'expiring_value', 'members_expiring', 'renewed_so_far_rate'] },
+      { type: 'chart', title: 'Renewed, lapsed and grace-period memberships', section: 'Renewals and churn together', metrics: ['memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships'], chart: 'stacked_bar', span: 2 },
+      { type: 'table', title: 'Renewals and churn by location', section: 'Renewals and churn together', metrics: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'sheet_renewal_rate', 'churn_rate', 'expiring_value', 'lapsed_value'], dimensions: ['location'], span: 2 },
+      { type: 'table', title: 'Renewals and churn by membership', section: 'Renewals and churn together', metrics: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'sheet_renewal_rate', 'churn_rate', 'expiring_value', 'lapsed_value'], dimensions: ['membership'], span: 2, limit: 25 },
+      { type: 'analysis', title: 'Renewals by location', section: 'Renewals', tool: 'renewal_analysis', input: { group_by: 'location' }, block: 'table', span: 2 },
+      { type: 'chart', title: 'Renewal rate by location', section: 'Renewals', metrics: ['sheet_renewal_rate'], dimension: 'location', chart: 'line' },
+      { type: 'chart', title: 'Memberships ending', section: 'Renewals', metrics: ['memberships_expiring'], dimension: 'product_family', chart: 'stacked_bar' },
+      { type: 'ranking', title: 'Sellers by renewals', section: 'Renewals', metric: 'memberships_renewed_flag', dimension: 'sold_by', extra: ['memberships_expiring', 'sheet_renewal_rate'], limit: 12 },
+      { type: 'analysis', title: 'Renewals by month', section: 'Renewals', tool: 'renewal_analysis', input: { group_by: 'month' }, block: 'table' },
+      { type: 'chart', title: 'Churn rate by location', section: 'Churn & win-backs', metrics: ['churn_rate'], dimension: 'location', chart: 'line' },
+      { type: 'chart', title: 'Lapsed value by product family', section: 'Churn & win-backs', metrics: ['lapsed_value'], dimension: 'product_family', chart: 'pie' },
+      { type: 'analysis', title: 'Win-backs by month', section: 'Churn & win-backs', tool: 'winback_analysis', input: { group_by: 'month' }, block: 'table' },
+      { type: 'mom', title: 'Month-on-month', metrics: ['memberships_expiring', 'memberships_renewed_flag', 'lapsed_memberships', 'grace_memberships', 'sheet_renewal_rate', 'churn_rate', 'expiring_value', 'lapsed_value'] },
     ],
     presets: [
-      'How big is the lapsed client pool by location and lifetime value?',
-      'Win-backs month-on-month: clients and revenue from people inactive 90+ days.',
-      'Which membership types churn most, and how much value did we lose last quarter?',
-      'Who are the highest-value clients who lapsed in the last 60 days?',
-    ],
-  },
-  {
-    id: 'renewals', label: 'Renewals', icon: 'RefreshCcw',
-    blurb: 'Expiries, renewal rate, pending renewals and at-risk members.',
-    expert: `You are the Renewals expert.
-KPI tree: Renewal rate = renewed ÷ (renewed + lapsed) for memberships whose 60-day window has closed. Renewed = a qualifying purchase no later than 60 days after the end date. For memberships that ended in the last 60 days quote renewed_so_far_rate and call it provisional. Value at stake = amount paid on memberships ending.
-Diagnostics: renewal by location, membership type, seller and usage; pending renewals in the next 30 days; renewal timing (early vs late); renewal product (upgrade/downgrade).
-Levers: 14-day pre-expiry outreach, upgrade offers for heavy users, associate ownership lists, auto-renew adoption.
-${COMMON_METHOD}`,
-    kpis: ['memberships_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'renewed_so_far_rate', 'expiring_value'],
-    widgets: [
-      { type: 'kpis', title: 'Headline', metrics: ['memberships_expiring', 'members_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'renewed_so_far_rate', 'expiring_value', 'lapsed_value'] },
-      { type: 'analysis', title: 'Renewals by location (last 6 months)', tool: 'renewal_analysis', input: { group_by: 'location' }, block: 'table', span: 2 },
-      { type: 'chart', title: 'Renewal rate by location', metrics: ['sheet_renewal_rate'], dimension: 'location', chart: 'line' },
-      { type: 'chart', title: 'Memberships ending', metrics: ['memberships_expiring'], dimension: 'product_family', chart: 'stacked_bar' },
-      { type: 'table', title: 'Renewal by membership', metrics: ['memberships_expiring', 'sheet_renewal_rate', 'expiring_value'], dimensions: ['membership'], span: 2, limit: 25 },
-      { type: 'ranking', title: 'Sellers by renewals', metric: 'memberships_renewed_flag', dimension: 'sold_by', extra: ['memberships_expiring', 'sheet_renewal_rate'], limit: 12 },
-      { type: 'analysis', title: 'Renewals by month', tool: 'renewal_analysis', input: { group_by: 'month' }, block: 'table' },
-      { type: 'mom', title: 'Month-on-month', metrics: ['memberships_expiring', 'memberships_renewed_flag', 'sheet_renewal_rate', 'expiring_value'] },
-    ],
-    presets: [
-      'Renewal rate by location for the last 6 months, both definitions.',
+      'Renewal and churn rate by location for the last 6 months: where are we losing members?',
       'Which members are up for renewal in the next 30 days and haven\'t renewed?',
-      'Renewal rate by membership type — which products renew worst?',
-      'Month-on-month renewal rate for the last 14 months.',
+      'Which membership types renew worst, and how much value did we lose last quarter?',
+      'Who are the highest-value clients who lapsed in the last 60 days?',
+      'Month-on-month renewal and churn rate for the last 14 months.',
+      'Win-backs month-on-month: clients and revenue from people inactive 90+ days.',
+      'How big is the lapsed client pool by location and lifetime value?',
     ],
   },
   {
@@ -297,7 +281,7 @@ Levers: reallocate slots from chronic under-filling formats to sold-out ones, ad
 ${COMMON_METHOD}`,
     kpis: ['classes', 'class_checkins', 'fill_rate', 'class_average', 'empty_class_rate', 'revenue_per_attendee', 'visiting_clients', 'new_clients'],
     widgets: [
-      { type: 'kpis', title: 'All formats', metrics: ['classes', 'class_checkins', 'fill_rate', 'class_average', 'sold_out_rate', 'empty_class_rate', 'revenue_per_attendee', 'class_revenue'], filters: NOT_OTHER },
+      { type: 'kpis', title: 'By format', dimension: 'format', metrics: ['classes', 'class_checkins', 'fill_rate', 'class_average', 'sold_out_rate', 'empty_class_rate', 'revenue_per_attendee', 'class_revenue'], filters: NOT_OTHER },
       { type: 'table', title: 'Format scorecards', section: 'Head-to-head', metrics: ['class_checkins', 'classes', 'fill_rate', 'class_average', 'revenue_per_attendee', 'empty_class_rate'], dimensions: ['format'], view: 'cards', span: 2, filters: NOT_OTHER },
       { type: 'table', title: 'Head-to-head: class performance (all metrics)', section: 'Head-to-head', metrics: ['classes', 'class_checkins', 'capacity', 'booked_seats', 'fill_rate', 'booking_fill_rate', 'class_show_up_rate', 'class_average', 'avg_capacity', 'sold_out_rate', 'high_fill_rate', 'low_fill_rate', 'empty_class_rate', 'class_late_cancel_rate', 'class_revenue', 'revenue_per_class', 'revenue_per_attendee', 'revenue_per_seat', 'lost_revenue', 'session_teachers', 'classes_per_teacher'], dimensions: ['format'], view: 'transposed', span: 2, filters: NOT_OTHER },
       { type: 'chart', title: 'Check-ins by format', section: 'Trends & share', metrics: ['class_checkins'], dimension: 'format', chart: 'stacked_bar', span: 2, filters: NOT_OTHER },
@@ -363,3 +347,13 @@ ${COMMON_METHOD}`,
 ];
 
 export const domainById = new Map(DOMAINS.map((d) => [d.id, d]));
+
+/** Workspaces that were merged into another one. Old links, conversations and saved report designs still use these ids;
+ *  `widgets` maps each old widget position to its position in the merged workspace. */
+export const LEGACY_WIDGETS: Record<string, { id: string; widgets: number[] }> = {
+  churn: { id: 'churn_renewals', widgets: [0, 1, 9, 10, 3, 2, 11, 12] },
+  renewals: { id: 'churn_renewals', widgets: [0, 4, 5, 6, 3, 7, 8, 12] },
+};
+export const currentDomainId = (id: string) => LEGACY_WIDGETS[id]?.id ?? id;
+/** Every id a workspace's saved conversations may carry. */
+export const domainIds = (id: string) => [id, ...Object.keys(LEGACY_WIDGETS).filter((k) => LEGACY_WIDGETS[k].id === id)];

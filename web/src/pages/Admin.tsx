@@ -13,7 +13,7 @@ import { DOMAIN_ICON_NAMES, domainIcon } from '../lib/domainIcons';
 import { PRESETS } from '../lib/periods';
 
 /* ── types mirrored from the server ── */
-type Widget = { type: string; title: string; metrics?: string[]; metric?: string; extra?: string[]; dimension?: string; dimensions?: string[]; chart?: string; view?: string; limit?: number; span?: 1 | 2; section?: string; hidden?: boolean; tool?: string; input?: Record<string, unknown>; block?: string; grain?: string; sort?: string };
+type Widget = { type: string; title: string; metrics?: string[]; metric?: string; extra?: string[]; dimension?: string; dimensions?: string[]; chart?: string; view?: string; limit?: number; span?: 1 | 2; section?: string; hidden?: boolean; tool?: string; input?: Record<string, unknown>; block?: string; grain?: string; sort?: string; filters?: unknown[] };
 type Domain = { id: string; label: string; icon: string; blurb: string; kpis: string[]; widgets: Widget[]; presets: string[]; expert?: string; hidden?: boolean };
 type DomainOverride = Partial<Omit<Domain, 'id'>>;
 interface Config {
@@ -164,7 +164,7 @@ function WidgetEditor({ data, initial, onSave, onClose }: { data: AdminData; ini
   const finish = () => {
     const m = w.metrics ?? []; const dd = w.dimensions ?? [];
     const base = { title: w.title, section: w.section || undefined, span: w.span, hidden: w.hidden };
-    if (w.type === 'kpis') return onSave({ ...base, type: 'kpis', metrics: m });
+    if (w.type === 'kpis') return onSave({ ...base, type: 'kpis', metrics: m, ...(initial.type === 'kpis' && initial.dimension ? { dimension: initial.dimension, filters: initial.filters } : {}) });
     if (w.type === 'chart') return onSave({ ...base, type: 'chart', metrics: m, dimension: dd[0], chart: w.chart ?? 'line' });
     if (w.type === 'ranking') return onSave({ ...base, type: 'ranking', metric: m[0], extra: m.slice(1), dimension: dd[0] ?? 'location', limit: w.limit ?? 10 });
     if (w.type === 'mom') return onSave({ ...base, type: 'mom', metrics: m, dimension: dd[0] });

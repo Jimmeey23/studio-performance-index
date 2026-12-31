@@ -45,6 +45,7 @@ export async function buildWidget(w: Widget, f: DashboardFilters, p: ReturnType<
   switch (w.type) {
     case 'kpis': {
       const filters = locFilter(w.metrics, f, w.filters);
+      if (w.dimension) return { result: await runMetricsQuery({ metrics: w.metrics, dimensions: [w.dimension], start: p.start, end: p.end, compare, filters }) };
       const totals = await runMetricsQuery({ metrics: w.metrics, start: p.start, end: p.end, compare, filters });
       const series = await runMetricsQuery({ metrics: w.metrics, grain: 'month', start: p.trendStart, end: p.end, filters });
       return { result: totals, series };

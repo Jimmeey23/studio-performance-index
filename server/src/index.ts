@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import compression from 'compression';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -12,7 +13,7 @@ import { warehouse } from './warehouse/db.js';
 import { appDb, usingPostgres, createUser, newId, parseJson, getResult, audit } from './store/app.js';
 import { answer, hydrateMessage, type StreamEvent } from './ai/orchestrator.js';
 import { clearCoverageCache } from './ai/prompt.js';
-import { DOMAINS, domainById } from './ai/domains.js';
+import { DOMAINS, currentDomainId, domainById, domainIds } from './ai/domains.js';
 import { reviewPdf } from './report/pdf.js';
 import { allowedEmail, tooManyAttempts, clearAttempts, ADMIN_NAMES } from './allowlist.js';
 import { loadAppConfig, saveAppConfig, appConfig, defaults as configDefaults, visibleDomains, type AppConfig } from './store/appConfig.js';
@@ -36,7 +37,7 @@ import { SOURCES } from './sources.js';
 import { MODELS, outdatedModels } from './warehouse/models.js';
 import { loadRules, saveRules } from './warehouse/rules.js';
 import { exploreClasses, explorerOptions } from './analytics/classExplorer.js';
-import { designerCatalog, renderDesign, fillAi } from './report/designer.js';
+import { currentDesign, designerCatalog, renderDesign, fillAi } from './report/designer.js';
 import { listDesigns, getDesign, saveDesign, saveRendered, deleteDesign, cachedDashboard, storeDashboard, clearDashboards, getPrefs, setPref } from './store/persist.js';
 import { houseKnowledge, saveHouseKnowledge, learnedKnowledge, listNotes, addNote, deleteNote } from './ai/brandBrain.js';
 
@@ -233,7 +234,7 @@ app.post('/api/chat', async (req, res) => {
     let context: string | undefined;
     if (typeof req.body.reviewId === 'string') { const sv = await reviewStore.byId(req.user!.id, req.body.reviewId); if (sv) context = reviewContext(sv.review, sv.ai); }
     await answer({ conversationId: req.body.conversationId, userId: req.user!.id, role: req.user!.role, question: String(req.body.question ?? '').slice(0, 4000), emit,
-      controls: req.body.controls, domain: req.body.domain && domainById.has(req.body.domain) ? req.body.domain : undefined, context });
+      controls: req.body.controls, domain: req.body.domain && domainById.has(currentDomainId(req.body.domain)) ? currentDomainId(req.body.domain) : undefined, context });
   } catch (e) { emit({ type: 'error', message: (e as Error).message }); }
   clearInterval(ping);
   res.end();
@@ -241,8 +242,8 @@ app.post('/api/chat', async (req, res) => {
 
 app.get('/api/conversations', wrap(async (req, res) => {
   const db = await appDb();
-  const domain = typeof req.query.domain === 'string' ? req.query.domain : null;
-  res.json(await db.all(`select id, title, pinned, domain, created_at::varchar created_at, updated_at::varchar updated_at from conversations where user_id = ? ${domain ? 'and domain = ?' : ''} order by pinned desc, updated_at desc limit 200`, domain ? [req.user!.id, domain] : [req.user!.id]));
+  const ids = typeof req.query.domain === 'string' && req.query.domain ? domainIds(currentDomainId(req.query.domain)) : [];
+  res.json(await db.all(`select id, title, pinned, domain, created_at::varchar created_at, updated_at::varchar updated_at from conversations where user_id = ? ${ids.length ? `and domain in (${ids.map(() => '?').join(', ')})` : ''} order by pinned desc, updated_at desc limit 200`, [req.user!.id, ...ids]));
 }));
 app.get('/api/conversations/:id', wrap(async (req, res) => {
   const db = await appDb();
@@ -339,10 +340,11 @@ app.get('/api/domains', (_req, res) => res.json(visibleDomains().map(({ expert, 
 const domainCache = new Map<string, { at: number; data: unknown }>();
 /** Workspace dashboards: memory first, then the database (survives restarts), then computed and stored. Cleared on data refresh. */
 async function domainHandler(req: Request, res: Response) {
-  const d = domainById.get(String(req.params.id));
+  const d = domainById.get(currentDomainId(String(req.params.id)));
   if (!d) return res.status(404).json({ error: 'Unknown workspace' });
   const filters = req.method === 'POST' ? (req.body?.filters ?? {}) : {};
-  const key = d.id + JSON.stringify(filters);
+  // the widget setup is part of the key, so a changed workspace is never answered from a dashboard stored before the change
+  const key = `${d.id}:${crypto.createHash('sha1').update(JSON.stringify(d.widgets)).digest('hex').slice(0, 10)}${JSON.stringify(filters)}`;
   const fresh = !!req.query.refresh || !!req.body?.refresh;
   const hit = domainCache.get(key);
   if (!fresh && hit && Date.now() - hit.at < 12 * 3600e3) return res.json(hit.data);
@@ -599,7 +601,7 @@ app.delete('/api/users/:id', adminOnly, wrap(async (req, res) => {
 /* report designer (wireframe reports) */
 app.get('/api/designer/catalog', (_req, res) => res.json(designerCatalog()));
 app.get('/api/designs', wrap(async (req, res) => { res.json(await listDesigns(req.user!.id)); }));
-app.get('/api/designs/:id', wrap(async (req, res) => { const d = await getDesign(req.user!.id, String(req.params.id)); if (!d) return res.status(404).json({ error: 'Not found' }); res.json(d); }));
+app.get('/api/designs/:id', wrap(async (req, res) => { const d = await getDesign(req.user!.id, String(req.params.id)); if (!d) return res.status(404).json({ error: 'Not found' }); res.json({ ...d, design: currentDesign(d.design) }); }));
 app.post('/api/designs', wrap(async (req, res) => { const id = await saveDesign(req.user!.id, req.body?.id ?? null, req.body?.design ?? {}); res.json({ id }); }));
 app.delete('/api/designs/:id', wrap(async (req, res) => { await deleteDesign(req.user!.id, String(req.params.id)); res.json({ ok: true }); }));
 app.post('/api/designs/render', wrap(async (req, res) => {

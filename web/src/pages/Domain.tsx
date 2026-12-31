@@ -191,7 +191,7 @@ export default function Domain({ onConversationsChange }: { onConversationsChang
                   <MousePointerClick size={13} />Every number, bar and point opens the records behind it. Trends cover {fmtPeriod(d.period.trendStart, 'day')} – {fmtPeriod(d.period.end, 'day')}.
                   <button onClick={() => load(d.filters, true)} className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink-2 hover:bg-surface-2"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />Refresh</button>
                 </div>
-                {d.widgets.filter((w) => w.type === 'kpis').map((w) => ok(w.result) && <KpiCards key={w.id} result={w.result} series={ok(w.series) ? w.series : undefined} />)}
+                {d.widgets.filter((w) => w.type === 'kpis').map((w) => ok(w.result) && <KpiCards key={w.id} result={w.result} series={ok(w.series) ? w.series : undefined} by={w.dimension} />)}
                 <div className="panel p-5">
                   <div className="mb-3 flex items-center gap-2"><span className="panel-tile !h-7 !w-7"><Sparkles size={14} /></span><span className="panel-title">Ask the expert</span><span className="text-xs text-ink-3">one click runs a full analysis</span></div>
                   <div className="flex flex-wrap gap-2">

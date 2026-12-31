@@ -53,7 +53,7 @@ export function SlotView({ s, ai, compact }: { s: RenderedSlot | null; ai: Recor
   const d = s.data;
   if (d?.error) return <div className="dz-err"><AlertTriangle size={13} />{s.label ? `${s.label}: ` : ''}{d.error}</div>;
   if (!d?.result) return <div className="dz-empty" />;
-  if (s.kind === 'metric' || s.kind === 'metrics' || d.widget?.type === 'kpis') return <div className="dz-kpis">{s.label && s.kind !== 'metric' && <div className="dz-cap">{s.label}</div>}<KpiCards result={d.result} series={d.series} /></div>;
+  if (s.kind === 'metric' || s.kind === 'metrics' || d.widget?.type === 'kpis') return <div className="dz-kpis">{s.label && s.kind !== 'metric' && <div className="dz-cap">{s.label}</div>}<KpiCards result={d.result} series={d.series} by={d.widget?.dimension} /></div>;
   const b = slotBlock(s);
   return b ? <BlockView block={b} height={h} /> : <div className="dz-empty" />;
 }

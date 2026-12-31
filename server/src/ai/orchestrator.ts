@@ -7,7 +7,7 @@ import { systemPrompt } from './prompt.js';
 import { verifyNarrative, type Verification } from './verify.js';
 import { chooseTier, escalate, fallbackOrder, MODELS, type Tier, type TierChoice } from './router.js';
 import { thinkParams, noteThinkingError, markMissing, isNotFound } from './models.js';
-import { domainById } from './domains.js';
+import { currentDomainId, domainById } from './domains.js';
 import { appDb, newId, saveResult, getResult, parseJson, audit } from '../store/app.js';
 import type { AnyResult } from '../analytics/analyses.js';
 import { runMetricsQuery, type QueryResult } from '../semantic/engine.js';
@@ -145,6 +145,7 @@ export async function answer(opts: {
     if (!c) throw new Error('Conversation not found');
     title = c.title; domainId = domainId ?? c.domain ?? undefined;
   }
+  if (domainId) domainId = currentDomainId(domainId);
   const domain = domainId ? domainById.get(domainId) : undefined;
   await audit(userId, 'question', { conversationId, question, domain: domainId, controls });
 
@@ -379,7 +380,7 @@ function fallbackFollowups(results: AnyResult[], domain?: string): string[] {
     q && q.spec.grain !== 'month' ? `Show ${label} month-on-month for the last 14 months with last year alongside` : `What is driving the change in ${label}?`,
     `Forecast ${label} for the next 3 months`,
   ];
-  if (domain === 'renewals') out[2] = 'Which members are up for renewal in the next 30 days?';
+  if (domain === 'churn_renewals') out[2] = 'Which members are up for renewal in the next 30 days?';
   return out;
 }
 

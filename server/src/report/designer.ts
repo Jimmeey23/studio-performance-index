@@ -6,7 +6,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { config } from '../config.js';
-import { DOMAINS, domainById, type Widget } from '../ai/domains.js';
+import { DOMAINS, LEGACY_WIDGETS, domainById, type Widget } from '../ai/domains.js';
 import { buildWidget, resolvePeriod, DashboardFilterSchema } from '../ai/dashboard.js';
 import { runMetricsQuery } from '../semantic/engine.js';
 import { METRICS, metricById, modelById } from '../semantic/metrics.js';
@@ -64,6 +64,13 @@ export function designerCatalog() {
   };
 }
 
+/** Points elements picked from a workspace that has since been merged at the same element in the merged workspace. */
+export function currentDesign<T>(design: T): T {
+  const d = design as { pages?: { slots?: ({ domain?: string; index?: number } | null)[] }[] } | null;
+  if (!Array.isArray(d?.pages)) return design;
+  return { ...d, pages: d.pages.map((p) => ({ ...p, slots: p.slots?.map((s) => { const m = s?.domain ? LEGACY_WIDGETS[s.domain] : undefined; return m ? { ...s, domain: m.id, index: m.widgets[Number(s!.index)] } : s; }) })) } as T;
+}
+
 /* ── rendering ── */
 const filtersOf = (d: Design) => DashboardFilterSchema.parse({ start: d.start, end: d.end, locations: d.locations, compare: d.compare });
 async function special(id: string, d: Design, p: { start: string; end: string }): Promise<{ result: AnyResult; chart?: string; view?: string }> {
@@ -116,7 +123,7 @@ async function resolveSlot(s: SlotT, d: Design, f: ReturnType<typeof filtersOf>,
 }
 
 export async function renderDesign(raw: unknown) {
-  const d = DesignSchema.parse(raw);
+  const d = currentDesign(DesignSchema.parse(raw));
   const f = filtersOf(d); const p = resolvePeriod(f);
   const pages = [];
   for (const pg of d.pages) {

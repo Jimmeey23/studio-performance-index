@@ -10,7 +10,7 @@
  *  • report templates and analyst prompt templates: full list replacement (add, edit, delete, hide)
  */
 import { appDb, parseJson, ddl } from './app.js';
-import { DOMAINS, domainById, type Domain, type Widget } from '../ai/domains.js';
+import { DOMAINS, currentDomainId, domainById, type Domain, type Widget } from '../ai/domains.js';
 import { METRICS } from '../semantic/metrics.js';
 
 export interface DomainOverride { hidden?: boolean; label?: string; blurb?: string; icon?: string; presets?: string[]; kpis?: string[]; widgets?: (Widget & { hidden?: boolean })[]; expert?: string }
@@ -43,6 +43,7 @@ export async function loadAppConfig() {
   const d = await table();
   const r = (await d.all<{ value: string }>(`select value from app_config where key = 'main'`))[0];
   current = r ? parseJson<AppConfig>(r.value) : {};
+  if (current.domainOrder) current.domainOrder = [...new Set(current.domainOrder.map(currentDomainId))]; // merged workspaces keep their place
   applyConfig(current);
   return current;
 }
