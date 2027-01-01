@@ -11,7 +11,7 @@ async function coverage(): Promise<string> {
   const lines: string[] = [];
   for (const d of catalog().datasets) {
     try {
-      const timeCol = { sales: 'payment_ts', visits: 'session_ts', sessions: 'session_ts', new_clients: 'first_visit_ts', leads: 'created_ts', ads: 'ad_date', memberships: 'end_ts', late_cancels: 'session_ts', teacher_month: 'month' }[d.id]!;
+      const timeCol = { sales: 'payment_ts', visits: 'session_ts', sessions: 'session_ts', new_clients: 'first_visit_ts', leads: 'created_ts', ads: 'ad_date', memberships: 'end_ts', late_cancels: 'session_ts' }[d.id]!;
       const r = await db.one(`select count(*) n, min(${timeCol})::date::varchar mn, max(${timeCol})::date::varchar mx from ${d.table} where ${timeCol} > '2000-01-02'`);
       lines.push(`- ${d.id} (${d.table}): ${Number(r?.n).toLocaleString('en-IN')} rows, ${d.time} ${r?.mn} → ${r?.mx}`);
     } catch { lines.push(`- ${d.id}: not available`); }

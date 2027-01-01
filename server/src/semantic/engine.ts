@@ -250,7 +250,6 @@ export async function runMetricsQuery(input: unknown): Promise<QueryResult> {
     if (grain) notes.push(mode === 'previous_year' ? `Each ${grain} is compared with the same ${grain} last year${grain === 'week' ? ' (52 weeks earlier, so weekdays line up)' : ''}.` : `Each ${grain} is compared with the ${grain} before it.`);
     if (comparison && end >= t && comparisons.some((c) => c.metrics.some((id) => !isFull(modelOf(id))))) notes.push(`Like for like: only the days up to today (${t}) are compared. Today is still in progress, so its own figures are not final.`);
     if (end > t && comparisons.some((c) => c.metrics.some((id) => isFull(modelOf(id))))) notes.push('Membership expiries and scheduled classes are compared over the full period, because dates after today already have records.');
-    if (end >= t && compiled.modelIds.includes('teacher_month')) notes.push('Teacher payroll is monthly, so an unfinished month is compared with a complete one.');
     const gone = grain ? 0 : prevRows.filter((r) => !seen.has(keyOf(r))).length;
     if (spec.dimensions.length && gone) notes.push(`${gone} ${spec.dimensions.map((d) => DIMENSIONS[d].label.toLowerCase()).join(' × ')} value(s) had records in the comparison period but none now; they are not listed but are included in the totals.`);
   }
@@ -346,7 +345,6 @@ const DRILL_BREAKDOWNS: Record<string, string[]> = {
   ads: ['campaign', 'city', 'platform'],
   memberships: ['location', 'membership', 'status'],
   late_cancels: ['location', 'class_name', 'notice', 'membership'],
-  teacher_month: ['teacher', 'location'],
   client_formats: ['main_format', 'first_format', 'format_mix', 'location'],
   membership_formats: ['credited_format', 'membership', 'status', 'location'],
 };

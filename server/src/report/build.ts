@@ -335,7 +335,7 @@ export async function buildReport(raw: unknown): Promise<Report> {
     kpiIds: ['new_clients', 'second_visit_rate', 'zero_return_rate', 'conversion_rate', 'retention_rate', 'avg_days_to_convert', 'avg_first_purchase', 'new_client_avg_ltv'],
     charts: [await trend(ctx, 'New clients — 14 months vs last year', ['new_clients'], { compare: true }), await trend(ctx, 'Second-visit and new client conversion — 14 months', ['second_visit_rate', 'conversion_rate'], { chart: 'line' })],
     tables: [await table(ctx, 'Trial products', ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate'], ['trial_product'], { limit: 8 }),
-      await table(ctx, 'First-visit format', ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate'], ['format'], { extra: NOT_OTHER, limit: 4 }),
+      await table(ctx, 'First-visit format', ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate'], ['format'], { limit: 5 }),
       await table(ctx, 'First-visit time of day', ['new_clients', 'conversion_rate'], ['prime_time'], { limit: 2 })],
     visuals: { funnel: [
       { label: 'First visits', value: v('new_clients') },
@@ -404,9 +404,9 @@ export async function buildReport(raw: unknown): Promise<Report> {
   for (const f of FORMATS) formats.push({ format: f, kpis: await kpis(ctx, fmtIds, [{ dimension: 'format', op: 'in', values: [f] }]) });
   const ov = await executeTool('format_overlap', { start: req.start, end: req.end, mode: 'segments', ...L }).catch(() => ({ result: undefined }));
   const ovm = await executeTool('format_overlap', { start: req.start, end: req.end, mode: 'matrix', ...L }).catch(() => ({ result: undefined }));
-  await add({ id: 'formats', kicker: kick(), title: 'Format Comparison', icon: 'Shapes', summary: 'Barre vs powerCycle vs Strength Lab — demand, fill, yield, newcomers and client cross-over.',
-    kpiIds: ['class_checkins', 'fill_rate', 'class_average', 'revenue_per_attendee'], kpiExtra: NOT_OTHER,
-    charts: [await trend(ctx, 'Check-ins by format — 14 months', ['class_checkins'], { chart: 'stacked_bar', dimension: 'format', extra: NOT_OTHER }), await trend(ctx, 'Fill rate by format — 14 months', ['fill_rate'], { chart: 'line', dimension: 'format', extra: NOT_OTHER })],
+  await add({ id: 'formats', kicker: kick(), title: 'Format Comparison', icon: 'Shapes', summary: 'Barre vs powerCycle vs Strength Lab — demand, fill, yield, newcomers and client cross-over. Totals include hosted classes and events, shown as Other.',
+    kpiIds: ['class_checkins', 'fill_rate', 'class_average', 'revenue_per_attendee'],
+    charts: [await trend(ctx, 'Check-ins by format — 14 months', ['class_checkins'], { chart: 'stacked_bar', dimension: 'format' }), await trend(ctx, 'Fill rate by format — 14 months', ['fill_rate'], { chart: 'line', dimension: 'format', extra: NOT_OTHER })],
     tables: [...(ov.result ? [{ id: uid('t'), title: 'Client format mix', result: ov.result }] : []), ...(ovm.result ? [{ id: uid('t'), title: 'Format cross-over', result: ovm.result }] : []),
       await table(ctx, 'Sub-formats', ['classes', 'class_checkins', 'fill_rate', 'class_average'], ['class_name'], { extra: NOT_OTHER, limit: 10 })],
     visuals: { formats } });

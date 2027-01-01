@@ -170,7 +170,7 @@ export const MODELS: SemanticModel[] = [
       source: 'source', channel: 'lead_channel', associate: 'lead_associate', client: 'member_id',
       weekpart: WEEKPART('first_visit_ts'), hour: HOUR('first_visit_ts'), prime_time: PRIME('first_visit_ts'), day_of_week: 'dayname(first_visit_ts)',
       status_group: `case when is_converted then 'Converted' else 'Not converted' end`, first_visit_type: 'first_visit_type', new_client_type: 'is_new_label',
-      format: FORMAT('first_visit_class'), class_name: 'first_visit_class',
+      format: `coalesce(${FORMAT('first_visit_class')}, 'Other')`, class_name: 'first_visit_class',
     },
     drill: { order: 'first_visit_ts desc', columns: [
       ['first_visit_ts::varchar', 'first_visit_ts', 'First visit'], ['client_name', 'client_name', 'Client'], ['member_id', 'member_id', 'Member ID'],
@@ -188,7 +188,7 @@ export const MODELS: SemanticModel[] = [
       source: 'source', channel: 'lead_channel', associate: 'lead_associate', client: 'member_id',
       weekpart: WEEKPART('first_visit_ts'), hour: HOUR('first_visit_ts'), prime_time: PRIME('first_visit_ts'), day_of_week: 'dayname(first_visit_ts)',
       status_group: `case when is_converted then 'Converted' else 'Not converted' end`, first_visit_type: 'first_visit_type',
-      format: FORMAT('first_visit_class'), class_name: 'first_visit_class',
+      format: `coalesce(${FORMAT('first_visit_class')}, 'Other')`, class_name: 'first_visit_class',
     },
     drill: { order: 'first_visit_ts desc', columns: [
       ['first_visit_ts::varchar', 'first_visit_ts', 'First visit'], ['client_name', 'client_name', 'Client'], ['member_id', 'member_id', 'Member ID'],
@@ -254,16 +254,6 @@ export const MODELS: SemanticModel[] = [
       ['session_ts::varchar', 'session_ts', 'Class time'], ['cancelled_ts::varchar', 'cancelled_ts', 'Cancelled at'], ['round(hours_before_class, 1)', 'hours_before_class', 'Hours notice'],
       ['member_id', 'member_id', 'Member ID'], ['class_name', 'class_name', 'Class'], ['membership', 'membership', 'Membership'], ['home_location', 'home_location', 'Home location'],
       ['penalty_amount', 'penalty_amount', 'Penalty'],
-    ] },
-  },
-  {
-    id: 'teacher_month', table: 'fct_teacher_month', label: 'Teacher payroll', timeColumn: 'month', timeLabel: 'payroll month',
-    source: 'Day End Report - Part 1 › Payroll',
-    dims: { teacher: 'teacher', location: 'location', city: 'city' },
-    drill: { order: 'month desc', columns: [
-      ['month::varchar', 'month', 'Month'], ['teacher', 'teacher', 'Teacher'], ['location', 'location', 'Location'], ['sessions', 'sessions', 'Sessions'],
-      ['empty_sessions', 'empty_sessions', 'Empty'], ['customers', 'customers', 'Customers'], ['paid_amount', 'paid_amount', 'Paid'],
-      ['new_clients', 'new_clients', 'New clients'], ['converted', 'converted', 'Converted'], ['retained', 'retained', 'Retained'],
     ] },
   },
   {
@@ -502,17 +492,17 @@ export const METRICS: Metric[] = [
     description: 'Penalty amount charged for late cancellations.' }),
 
   // ── Teachers ─────────────────────────────────────────────────────────────
-  m({ id: 'teacher_sessions', label: 'Teacher sessions', model: 'teacher_month', sql: 'sum(sessions)', format: 'number', additive: true,
-    description: 'Sessions taught (payroll).' }),
-  m({ id: 'teacher_customers', label: 'Teacher customers', model: 'teacher_month', sql: 'sum(customers)', format: 'number', additive: true, higherIsBetter: true,
-    description: 'Customers taught (payroll, sum of class attendance).' }),
-  m({ id: 'teacher_avg_class', label: 'Teacher class average', model: 'teacher_month', sql: 'sum(customers) / nullif(sum(non_empty_sessions), 0)', format: 'decimal', higherIsBetter: true,
-    description: 'Customers ÷ non-empty sessions (payroll basis).' }),
-  m({ id: 'teacher_new_clients', label: 'New clients taught', model: 'teacher_month', sql: 'sum(new_clients)', format: 'number', additive: true,
+  m({ id: 'teacher_sessions', label: 'Teacher sessions', model: 'sessions', sql: 'count(*)', format: 'number', additive: true,
+    description: 'Classes taught: the same records as Classes held, by teacher.' }),
+  m({ id: 'teacher_customers', label: 'Teacher customers', model: 'sessions', sql: 'sum(checked_in)', format: 'number', additive: true, higherIsBetter: true,
+    description: 'Check-ins in the classes taught: the same records as Class check-ins, by teacher.' }),
+  m({ id: 'teacher_avg_class', label: 'Teacher class average', model: 'sessions', sql: 'sum(checked_in) / nullif(count(*) filter (where checked_in > 0), 0)', format: 'decimal', higherIsBetter: true,
+    description: 'Check-ins ÷ classes with at least one check-in: the same formula and records as Class average everywhere else.' }),
+  m({ id: 'teacher_new_clients', label: 'New clients taught', model: 'new_clients', sql: 'count(*)', format: 'number', additive: true,
     description: 'New clients whose first visit was with this teacher, by first-visit month (New sheet).' }),
-  m({ id: 'teacher_conversion_rate', label: 'Teacher conversion rate', model: 'teacher_month', sql: 'sum(converted) / nullif(sum(new_clients), 0)', format: 'percent', higherIsBetter: true,
+  m({ id: 'teacher_conversion_rate', label: 'Teacher conversion rate', model: 'new_clients', sql: 'count(*) filter (where is_converted) / nullif(count(*), 0)', format: 'percent', higherIsBetter: true,
     description: 'New clients taught who made a qualifying purchase after the first visit ÷ new clients taught.' }),
-  m({ id: 'teacher_retention_rate', label: 'Teacher retention rate', model: 'teacher_month', sql: 'sum(retained) / nullif(sum(new_clients), 0)', format: 'percent', higherIsBetter: true,
+  m({ id: 'teacher_retention_rate', label: 'Teacher retention rate', model: 'new_clients', sql: 'count(*) filter (where is_retained) / nullif(count(*), 0)', format: 'percent', higherIsBetter: true,
     description: 'Retained ÷ new clients taught.' }),
 
   // ── Additional metrics (governed definitions aligned with Atlas / Studio reference apps) ──
@@ -585,9 +575,9 @@ export const METRICS: Metric[] = [
     description: 'Average hours between cancellation and class start for late cancels.' }),
   m({ id: 'late_cancel_clients', label: 'Clients late-cancelling', model: 'late_cancels', sql: 'count(distinct member_id)', format: 'number', higherIsBetter: false,
     description: 'Distinct clients with at least one late cancellation.' }),
-  m({ id: 'teacher_paid', label: 'Teacher-attributed revenue', model: 'teacher_month', sql: 'sum(paid_amount)', format: 'currency', additive: true, higherIsBetter: true,
-    description: 'Revenue attributed to classes taught (payroll basis).' }),
-  m({ id: 'teacher_empty_rate', label: 'Teacher empty-class rate', model: 'teacher_month', sql: 'sum(empty_sessions) / nullif(sum(sessions), 0)', format: 'percent', higherIsBetter: false,
+  m({ id: 'teacher_paid', label: 'Teacher-attributed revenue', model: 'sessions', sql: 'sum(revenue)', format: 'currency', additive: true, higherIsBetter: true,
+    description: 'Class revenue of the classes taught (visit value from the pack or membership used).' }),
+  m({ id: 'teacher_empty_rate', label: 'Teacher empty-class rate', model: 'sessions', sql: 'count(*) filter (where checked_in = 0) / nullif(count(*), 0)', format: 'percent', higherIsBetter: false,
     description: 'Empty sessions ÷ sessions taught.' }),
   // ── format comparison helpers ──
   m({ id: 'session_teachers', label: 'Teachers', model: 'sessions', sql: 'count(distinct teacher)', format: 'number',
@@ -612,7 +602,7 @@ export const METRICS: Metric[] = [
   m({ id: 'format_clients', label: 'Clients (format profile)', model: 'client_formats', sql: 'count(*)', format: 'number', additive: true, higherIsBetter: true,
     description: 'Clients whose first attended class falls in the period, by their format profile.' }),
   m({ id: 'format_new_clients', label: 'New clients (format profile)', model: 'client_formats', sql: 'count(*) filter (where is_new_client)', format: 'number', additive: true, higherIsBetter: true,
-    description: 'Clients who started in the period and appear in the new-client report.' }),
+    description: 'Clients whose first attended Barre, powerCycle or Strength Lab class was in the period and who appear in the new-client report. This is a different group from New clients (first visits, including hosted classes): use New clients by format for a figure that adds up to the Acquisition total.' }),
   m({ id: 'format_conversion_rate', label: 'Conversion (format profile)', model: 'client_formats', sql: 'count(*) filter (where is_converted) / nullif(count(*) filter (where is_new_client), 0)', format: 'percent', higherIsBetter: true,
     description: 'Share of new clients who made a qualifying purchase after their first visit.' }),
   m({ id: 'format_retention_rate', label: 'Retention (format profile)', model: 'client_formats', sql: 'count(*) filter (where is_retained) / nullif(count(*) filter (where is_new_client), 0)', format: 'percent', higherIsBetter: true,

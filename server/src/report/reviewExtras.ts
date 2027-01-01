@@ -137,7 +137,7 @@ export async function formatComparison(req: Req) {
   // format economics: the business each format brings (client-level profile + credited renewals)
   const y12 = monthsBack(req.end, 12);
   const [acq, depth, journeys, mixT, ren, rev] = await Promise.all([
-    q(req, ['format_new_clients', 'format_conversion_rate', 'format_retention_rate', 'client_avg_ltv', 'visits_per_active_month', 'multi_format_rate', 'avg_days_to_second_format'], ['first_format'], { sort: 'format_new_clients' }),
+    q(req, ['format_clients', 'client_avg_ltv', 'visits_per_active_month', 'multi_format_rate', 'avg_days_to_second_format'], ['first_format'], { sort: 'format_clients' }),
     q(req, ['format_clients', 'visits_per_active_month', 'client_lifetime_visits', 'client_active_months', 'client_avg_ltv'], ['main_format'], { start: y12, sort: 'format_clients' }),
     q(req, ['format_clients'], ['first_format', 'second_format'], { start: y12, sort: 'format_clients' }),
     q(req, ['format_clients', 'visits_per_active_month', 'client_active_months', 'client_avg_ltv', 'format_retention_rate'], ['format_mix'], { start: y12 }),
@@ -147,7 +147,7 @@ export async function formatComparison(req: Req) {
   const ATTR = 'Attribution is behavioural: the data does not record why a client paid or renewed.';
   return {
     tables: compact([table('Format comparison — full metric set', join(a, [b, c], 'format')),
-      table('Format economics — new clients by first format', acq, 'Clients whose first class was in this period, grouped by the format of that class: conversion, retention, lifetime value, how often they come and how many try a second format.'),
+      table('Format economics — clients by first attended format', acq, 'Clients whose first Barre, powerCycle or Strength Lab class was in this period, grouped by that format: lifetime value, how often they come and how many try a second format. New-client counts, conversion and retention by format are in the comparison above.'),
       table('Main format — frequency and value (clients who started in the last 12 months)', depth, 'Main format = the format with 60%+ of a client\'s classes; otherwise Mixed.'),
       table('Cross-format journeys — first format → second format tried (12 months)', journeys, '"None yet" = still single-format.'),
       table('Single vs multi-format clients (12 months)', mixT),
