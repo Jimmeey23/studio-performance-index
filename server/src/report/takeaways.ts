@@ -12,7 +12,7 @@ export type Tone = 'up' | 'down' | 'mixed' | 'flat';
 /** pending: nothing in this area can be judged yet (still settling, or nothing to compare with) */
 export interface Verdict { tone: Tone; label: string; why: string; pending?: boolean }
 export interface Takeaway { kind: 'driver' | 'trend' | 'risk' | 'opportunity' | 'caveat'; text: string }
-export interface RuleRec { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low' }
+export interface RuleRec { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low'; kpi?: string }
 export interface IntegrityCheck { label: string; a: { label: string; value: number | null }; b: { label: string; value: number | null }; format: string; gap: number | null; ok: boolean; note: string }
 
 /** Below these, a move is noise rather than news. */
@@ -31,11 +31,15 @@ const PRIMARY: Record<string, string[]> = {
   classes: ['fill_rate', 'class_average', 'empty_class_rate'],
   trainers: ['class_average', 'fill_rate'],
   formats: [],
+  members: ['mb_committed', 'mb_kept', 'mb_slowing'],
   churn: ['sheet_renewal_rate', 'churn_rate', 'lapsed_value'],
 };
-const OWNER: Record<string, string> = { sales: 'Sales lead', attendance: 'Studio manager', funnel: 'Growth & front desk', classes: 'Programming lead', trainers: 'Head trainer', formats: 'Programming lead', churn: 'Client success' };
+const OWNER: Record<string, string> = { sales: 'Sales lead', attendance: 'Studio manager', funnel: 'Growth & front desk', classes: 'Programming lead', trainers: 'Head trainer', formats: 'Programming lead', churn: 'Client success', members: 'Client success' };
 
 export const PLAYBOOK: Record<string, string> = {
+  mb_committed: 'Ask clients who visit about once a week to book a fixed second class before they leave the studio.',
+  mb_kept: 'Call every regular who has not visited for 14 days and record the reason.',
+  mb_slowing: 'Give each studio a weekly list of regulars whose visits have halved, with one named person to call them.',
   revenue: 'Run a renewal-window upsell push (3-month → 6-month / annual) and review top products by studio.',
   atv: 'Shift mix towards unlimited / longer memberships and tighten discount approvals.',
   discount_rate: 'Audit discount codes by associate and cap ad-hoc discounts.',
@@ -58,6 +62,29 @@ export const PLAYBOOK: Record<string, string> = {
   empty_class_rate: 'Remove or re-time recurring classes that repeatedly run empty.',
   late_cancel_rate: 'Enforce the late-cancel policy consistently and send reminders before the cut-off.',
   new_clients: 'Increase trial supply: referral incentives, partner sign-up links and intro offers in weak studios.',
+};
+
+/** The same weak metric calls for a different move depending on the area it is read in. */
+const AREA_MOVE: Record<string, string> = {
+  'trainers:class_average': 'Have each trainer below the studio average shadow a strong-draw trainer in the same format, then compare their next four weeks.',
+  'trainers:fill_rate': 'Give the slots with the lowest fill to trainers who fill the same format elsewhere.',
+  'trainers:empty_class_rate': 'Review the empty classes trainer by trainer and agree which slots to hand over or drop.',
+  'formats:class_average': 'Cut the weakest weekly slot of each format that is below its own usual class average.',
+  'formats:fill_rate': 'Move capacity from the format with the lowest fill to the one that sells out most often.',
+  'formats:empty_class_rate': 'Stop scheduling formats in the slots where they repeatedly run empty.',
+  'attendance:class_average': 'Invite clients who visit less than once a week to a named class with open spots.',
+};
+const moveFor = (section: string, metric: string) => AREA_MOVE[`${section}:${metric}`] ?? PLAYBOOK[metric];
+/** When nothing is clearly weak or strong, the area still gets one step, tied to a figure it shows. */
+const NEXT_STEP: Record<string, [metric: string, move: string]> = {
+  sales: ['paying_clients', 'Call clients whose membership ends in the next 30 days with a renewal offer'],
+  attendance: ['class_show_up_rate', 'Follow up every no-show the same day and rebook them'],
+  members: ['mb_committed', 'Ask clients who visit about once a week to fix a second weekly class'],
+  funnel: ['second_visit_rate', 'Book the second class before newcomers leave the studio'],
+  classes: ['fill_rate', 'Review the ten lowest-filling weekly slots and decide to keep, move or drop each'],
+  trainers: ['class_average', 'Compare each trainer with others in the same format and slot before the next roster'],
+  formats: ['fill_rate', 'Compare formats slot by slot and swap the weakest slot of each'],
+  churn: ['grace_members', 'Call every member still inside the 60-day renewal window, highest value first'],
 };
 
 /** Reads the three baselines together. One year-on-year comparison cannot prove a cause, so the wording stays at what it shows. */
@@ -156,10 +183,13 @@ export function sectionTakeaways(id: string, kpis: Kpi[], all: Map<string, Kpi>,
   // actions: anything weak on two or more baselines gets its playbook move
   const actions: RuleRec[] = [];
   const weak = [...pool, ...kpis].filter((k, i, a) => a.findIndex((x) => x.id === k.id) === i)
-    .filter((k) => [sig(k, k.chg), sig(k, k.chgYtd), sig(k, k.chgLy)].filter((s) => s < 0).length >= 2 && PLAYBOOK[k.id]);
-  for (const k of weak.slice(0, 3)) actions.push({ title: `Fix ${lc(k.label)}`, detail: `${k.label} is ${fmtVal(k.value, k.format)} (${fmtChg(k)} vs ${P.prevLabel}, ${fmtChg(k, 'chgLy')} vs ${P.lyLabel}). ${PLAYBOOK[k.id]}`, owner: OWNER[id] ?? 'Studio manager', priority: prim.includes(k) ? 'high' : 'medium' });
+    .filter((k) => [sig(k, k.chg), sig(k, k.chgYtd), sig(k, k.chgLy)].filter((s) => s < 0).length >= 2 && moveFor(id, k.id));
+  for (const k of weak.slice(0, 3)) actions.push({ title: moveFor(id, k.id).replace(/\.$/, ''), ...(k.prev !== null ? { kpi: `${k.label} back to ${fmtVal(k.prev, k.format)}` } : {}), detail: `${k.label} is ${fmtVal(k.value, k.format)} (${fmtChg(k)} vs ${P.prevLabel}, ${fmtChg(k, 'chgLy')} vs ${P.lyLabel}).`, owner: OWNER[id] ?? 'Studio manager', priority: prim.includes(k) ? 'high' : 'medium' });
+  const owner = OWNER[id] ?? 'Studio manager';
   const strong = pool.find((k) => sig(k, k.chg) > 0 && sig(k, k.chgLy) > 0);
-  if (strong && actions.length < 3) actions.push({ title: `Protect the gain in ${lc(strong.label)}`, detail: `${strong.label} is up on both ${P.prevLabel} (${fmtChg(strong)}) and ${P.lyLabel} (${fmtChg(strong, 'chgLy')}). Identify what changed (people, slots, offers) and make it the standard before it fades.`, owner: OWNER[id] ?? 'Studio manager', priority: 'low' });
+  if (strong && actions.length < 3) actions.push({ title: strong.higherIsBetter === false ? `Find out what lowered "${lc(strong.label)}" and keep doing it` : `Find out what improved ${lc(strong.label)} and make it standard`, detail: `${strong.label} is better than both ${P.prevLabel} (${fmtChg(strong)}) and ${P.lyLabel} (${fmtChg(strong, 'chgLy')}). Check which people, slots or offers changed.`, owner, priority: 'low', kpi: `${strong.label} holds at ${fmtVal(strong.value, strong.format)} or better` });
+  const next = NEXT_STEP[id], nk = next && kpis.find((k) => k.id === next[0] && k.value !== null);
+  if (!actions.length && nk) actions.push({ title: next[1], detail: `${nk.label}: ${fmtVal(nk.value, nk.format)} in ${P.label}.`, owner, priority: 'medium' });
 
   return { verdict, takeaways: out.slice(0, 6), actions };
 }

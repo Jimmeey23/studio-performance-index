@@ -4,7 +4,9 @@ import { fmt } from './format';
 export interface Kpi { id: string; label: string; format: Format; description: string; higherIsBetter?: boolean; additive: boolean;
   value: number | null; prev: number | null; chg: number | null; ytd: number | null; chgYtd: number | null; ly: number | null; chgLy: number | null; series: (number | null)[];
   /** still settling: lower ('low') or higher ('high') than older periods may only be time, so it is never coloured good or bad */
-  unsettled?: 'low' | 'high' }
+  unsettled?: 'low' | 'high';
+  /** false: no record list stands behind this number */
+  drill?: boolean }
 export interface ReportChart { id: string; title: string; chart: string; seriesBy?: string; y?: string[]; result: Result; wide?: boolean }
 export interface ReportTable { id: string; title: string; result: Result; note?: string; style?: 'heat' | 'grouped' }
 export interface Visuals {

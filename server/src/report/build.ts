@@ -66,6 +66,8 @@ export interface Kpi {
   series: (number | null)[];                     // last 14 months, oldest → newest
   /** still settling: a figure that is lower ('low') or higher ('high') than older periods may only be time */
   unsettled?: 'low' | 'high';
+  /** false: no record list stands behind this number, so it does not open the records panel */
+  drill?: boolean;
 }
 /** A change that may be nothing but time passing (e.g. fewer conversions because recent clients have had fewer weeks to buy). */
 export const onlyTime = (k: Kpi, c: number | null) => c !== null && (k.unsettled === 'low' ? c < 0 : k.unsettled === 'high' ? c > 0 : false);

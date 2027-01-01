@@ -25,6 +25,7 @@ import { buildReport, getReport, ReportRequestSchema, TOPICS } from './report/bu
 import * as reportStore from './report/store.js';
 import { generateInsights, rulesInsights } from './report/insights.js';
 import { buildReview, writeGlance, writeSection, reviewContext, reviewDefinitions, REVIEW_SECTIONS, type ReviewAI } from './report/review.js';
+import { MAX_EDIT, applyEdit, editablePart, keepLayout, withoutRemoved } from './report/reviewEdits.js';
 import * as reviewStore from './report/reviewStore.js';
 import { attachVideo, enqueue, explainersAvailable, videoFile, videoStates } from './report/explainers.js';
 import { streamTo, blobConfigured, firstExisting } from './report/blobStore.js';
@@ -199,7 +200,7 @@ app.get('/api/public/review/:id', wrap(async (req, res) => {
   const s = await reviewStore.byIdPublic(id);
   if (!s) return res.status(404).json({ error: 'Review not found' });
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ...s, public: true, definitions: reviewDefinitions(s.review) });
+  res.json({ ...s, ...withoutRemoved(s.review, s.ai), public: true, definitions: reviewDefinitions(s.review) });
 }));
 /* Live presenter channel: the review's owner broadcasts what they do (video, scroll, clicks, inputs, pointer,
  * annotations) and every open copy of the report follows over SSE. In-memory, single instance. */
@@ -233,7 +234,7 @@ app.post('/api/chat', async (req, res) => {
   const ping = setInterval(() => res.write(': ping\n\n'), 15000);
   try {
     let context: string | undefined;
-    if (typeof req.body.reviewId === 'string') { const sv = await reviewStore.byId(req.user!.id, req.body.reviewId); if (sv) context = reviewContext(sv.review, sv.ai); }
+    if (typeof req.body.reviewId === 'string') { const sv = await (req.user!.role === 'admin' ? reviewStore.byIdPublic(req.body.reviewId) : reviewStore.byId(req.user!.id, req.body.reviewId)); if (sv) context = reviewContext(sv.review, sv.ai); }
     await answer({ conversationId: req.body.conversationId, userId: req.user!.id, role: req.user!.role, question: String(req.body.question ?? '').slice(0, 4000), emit,
       controls: req.body.controls, domain: req.body.domain && domainById.has(currentDomainId(req.body.domain)) ? currentDomainId(req.body.domain) : undefined, context });
   } catch (e) { emit({ type: 'error', message: (e as Error).message }); }
@@ -442,8 +443,10 @@ app.get('/api/review/:id/pdf', wrap(async (req, res) => {
     res.end(Buffer.from(pdf));
   } catch (e) { res.status(503).json({ error: (e as Error).message }); }
 }));
+/** Owners open and change their own reviews; admins any review. */
+const myReview = (req: Request) => (req.user!.role === 'admin' ? reviewStore.byIdPublic(String(req.params.id)) : reviewStore.byId(req.user!.id, String(req.params.id)));
 app.get('/api/review/:id', wrap(async (req, res) => {
-  const s = await reviewStore.byId(req.user!.id, String(req.params.id));
+  const s = await myReview(req);
   if (!s) return res.status(404).json({ error: 'Review not found' });
   await reviewStore.touch(req.user!.id, s.review.id);   // the last one opened is the one shown next time
   res.json({ ...s, definitions: reviewDefinitions(s.review), stale: isStale(s.review.dataVersion, await dataVersion()) });
@@ -500,39 +503,35 @@ app.put('/api/review/:id/extras', wrap(async (req, res) => {
   if (!(await run)) return res.status(404).json({ error: 'Review not found' });
   res.json({ ok: true });
 }));
-/** Admin inline edits: replace one AI part (glance or a section) with the edited content. */
+/** Admin inline edits: replace the edited content of one part (summary, document settings, a section, or a section the admin added). */
 app.put('/api/review/:id/ai/:part', adminOnly, wrap(async (req, res) => {
-  const uid = req.user!.id; const id = String(req.params.id); const part = String(req.params.part);
-  const content = req.body?.content;
-  if (!content || typeof content !== 'object') return res.status(400).json({ error: 'content required' });
-  const run = (reviewLocks.get(id) ?? Promise.resolve()).then(async () => {
-    const cur = await reviewStore.byId(uid, id); if (!cur) return false;
-    const ai: ReviewAI = { ...cur.ai, sections: cur.ai.sections ?? {} };
-    const prev = (part === 'glance' ? ai.glance : ai.sections[part]) as object | undefined;
-    const next = { ...(prev ?? {}), ...content, edited: true, at: new Date().toISOString() };
-    if (part === 'glance') ai.glance = next as ReviewAI['glance']; else ai.sections = { ...ai.sections, [part]: next as ReviewAI['sections'][string] };
-    await reviewStore.saveAi(id, ai); return true;
+  const id = String(req.params.id); const part = String(req.params.part); const content = req.body?.content;
+  if (!content || typeof content !== 'object' || Array.isArray(content) || JSON.stringify(content).length > MAX_EDIT) return res.status(400).json({ error: 'content required (max 1 MB)' });
+  const status = await reviewStore.locked(id, async () => {
+    const cur = await reviewStore.byIdPublic(id); if (!cur) return 404;
+    if (!editablePart(cur.review, part)) return 400;
+    await reviewStore.saveAi(id, applyEdit(cur.ai, part, content, new Date().toISOString())); return 200;
   });
-  reviewLocks.set(id, run.catch(() => {}));
-  if (!(await run)) return res.status(404).json({ error: 'Review not found' });
+  if (status !== 200) return res.status(status).json({ error: status === 404 ? 'Review not found' : 'Unknown part' });
   res.json({ ok: true });
 }));
 app.post('/api/review/:id/ai', wrap(async (req, res) => {
-  const uid = req.user!.id; const id = String(req.params.id); const part = String(req.body?.part ?? '');
-  const tier = ['fast', 'balanced', 'deep'].includes(req.body?.tier) ? req.body.tier : 'balanced';
-  const first = await reviewStore.byId(uid, id);
+  const id = String(req.params.id); const part = String(req.body?.part ?? '');
+  const first = await myReview(req);
   if (!first) return res.status(404).json({ error: 'Review not found' });
   const have = part === 'glance' ? first.ai.glance : first.ai.sections?.[part];
   if (have && !req.body?.fresh && have.source === 'ai') return res.json({ part, content: have, cached: true });
-  const content = part === 'glance' ? await writeGlance(first.review, tier) : await writeSection(first.review, part, tier);
+  const cx = { glance: first.ai.glance, previous: await reviewStore.previousActions(first.review).catch(() => undefined) };
+  const written = part === 'glance' ? await writeGlance(first.review, cx) : await writeSection(first.review, part, cx);
   // serialise writes per review: parts are generated in parallel but merged one at a time
-  const run = (reviewLocks.get(id) ?? Promise.resolve()).then(async () => {
-    const cur = (await reviewStore.byId(uid, id))!; const ai: ReviewAI = { ...cur.ai, sections: cur.ai.sections ?? {} };
-    if (part === 'glance') ai.glance = content as ReviewAI['glance']; else ai.sections = { ...ai.sections, [part]: content as ReviewAI['sections'][string] };
-    if (content.source === 'ai' || !have) await reviewStore.saveAi(id, ai);
+  const content = await reviewStore.locked(id, async () => {
+    const cur = (await reviewStore.byIdPublic(id))!; const ai: ReviewAI = { ...cur.ai, sections: cur.ai.sections ?? {} };
+    const old = part === 'glance' ? ai.glance : ai.sections[part];
+    if (written.source !== 'ai' && old) return old;   // the writer was unavailable: keep the text that is there
+    const next = keepLayout(written, old);
+    if (part === 'glance') ai.glance = next as ReviewAI['glance']; else ai.sections = { ...ai.sections, [part]: next as ReviewAI['sections'][string] };
+    await reviewStore.saveAi(id, ai); return next;
   });
-  reviewLocks.set(id, run.catch(() => {}));
-  await run;
   res.json({ part, content, cached: false });
 }));
 

@@ -3,7 +3,8 @@
  * stored per part (glance + each section) so a part is written once and reused.
  */
 import { appDb, parseJson, ddl } from '../store/app.js';
-import { briefVerdict, type Review, type ReviewAI } from './review.js';
+import { briefVerdict, type Review, type ReviewAI, type WriteContext } from './review.js';
+import { nextPhoto } from './reviewEdits.js';
 
 let ready = false;
 async function db() {
@@ -29,9 +30,18 @@ export async function list(uid: string) {
     coalesce(len(json_keys(ai, '$.sections')), 0) + case when json_extract(ai, '$.glance') is null then 0 else 1 end as ai_parts from exec_reviews where user_id = ? order by created_at desc limit 100`, [uid]);
 }
 export async function saveNew(uid: string, key: string, rv: Review) {
+  const recent = await (await db()).all<{ p: number | null }>(`select cast(json_extract(data, '$.cover.photo') as integer) p from exec_reviews order by created_at desc limit 30`);
+  rv.cover.photo = nextPhoto(recent.map((r) => r.p));
   await (await db()).all(`insert into exec_reviews(id, user_id, req_key, label, scope, data, ai) values (?, ?, ?, ?, ?, ?, ?)`, [rv.id, uid, key, rv.period.label, rv.scope, JSON.stringify(rv), JSON.stringify({ sections: {} })]);
 }
 export async function saveAi(id: string, ai: ReviewAI) { await (await db()).all(`update exec_reviews set ai = ?, updated_at = now() where id = ?`, [JSON.stringify(ai), id]); }
+/** What the last review of an earlier period (same studios) asked for, so the next one can say whether it worked. */
+export async function previousActions(rv: Review): Promise<WriteContext['previous']> {
+  const r = await (await db()).one<{ label: string; ai: string | null }>(`select label, ai from exec_reviews where scope = ? and id <> ? and json_extract_string(data, '$.request.end') < ? order by json_extract_string(data, '$.request.end') desc, created_at desc limit 1`, [rv.scope, rv.id, rv.request.start]);
+  if (!r?.ai) return undefined;
+  const sections = Object.values(parseJson<ReviewAI>(r.ai).sections ?? {});
+  return { label: r.label, actions: sections.flatMap((s) => (s.recommendations ?? []).filter((x) => x.priority === 'high').map((x) => `${x.title}${x.kpi ? ` (measure: ${x.kpi})` : ''}`)).slice(0, 12) };
+}
 export async function touch(uid: string, id: string) { await (await db()).all(`update exec_reviews set updated_at = now() where id = ? and user_id = ?`, [id, uid]); }
 export async function remove(uid: string, id: string) { await (await db()).all(`delete from exec_reviews where id = ? and user_id = ?`, [id, uid]); }
 

@@ -9,8 +9,9 @@ import crypto from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { config } from '../config.js';
-import { MODELS, fallbackOrder, type Tier } from '../ai/router.js';
-import { isNotFound, markMissing } from '../ai/models.js';
+import { REVIEW_EFFORT, dropModel, isNotFound, noteThinkingError, reviewModels, thinkParams } from '../ai/models.js';
+import { brandContext } from '../ai/brandBrain.js';
+import { memberBehaviour, type Investigation } from './memberBehaviour.js';
 import { verifyNarrative } from '../ai/verify.js';
 import { runMetricsQuery } from '../semantic/engine.js';
 import { metricById, modelById } from '../semantic/metrics.js';
@@ -34,6 +35,7 @@ export type ReviewRequest = z.infer<typeof ReviewRequestSchema>;
 export const REVIEW_SECTIONS = [
   { id: 'sales', title: 'Revenue \& Commercial Performance', icon: 'IndianRupee', lead: 'Cash collected, pricing, product mix, associates and payment behaviour.' },
   { id: 'attendance', title: 'Client Engagement \& Attendance', icon: 'Activity', lead: 'How clients book, show up, visit and cancel — rolled into one attendance health index.' },
+  { id: 'members', title: 'Member Behaviour', icon: 'Users', lead: 'New, occasional, regular, loyal and returning clients: how each group behaves, where clients move next, and what needs a closer look.' },
   { id: 'funnel', title: 'Client Acquisition \& Conversion', icon: 'Filter', lead: 'Leads to trials to paying members — volume, quality, speed and where the funnel leaks.' },
   { id: 'classes', title: 'Schedule \& Class Utilisation', icon: 'CalendarRange', lead: 'Schedule productivity — fill, class size, empty classes, the best and weakest slots.' },
   { id: 'trainers', title: 'Instructor Performance', icon: 'GraduationCap', lead: 'Draw, fill, consistency, yield and newcomer conversion by trainer.' },
@@ -57,6 +59,8 @@ export interface ReviewSection {
   ruleFindings: string[];
   /** computed conclusions: verdict, drivers, trend across the baselines, risks, caveats and actions */
   verdict?: Verdict; takeaways?: Takeaway[]; ruleActions?: RuleRec[];
+  /** unusual patterns the data cannot explain, each with what to check */
+  investigate?: Investigation[];
 }
 export interface ReviewGlance { cards: Kpi[]; tables: ReportTable[]; charts: ReportChart[]; lists: ReviewList[]; notes: Record<string, string> }
 export interface Review {
@@ -109,9 +113,16 @@ export function briefVerdict(sections: ReviewSection[], P: Report['period'], all
 }
 
 /* ── AI commentary (stored per part) ── */
-export interface ReviewSectionAI { title?: string; lead?: string; headline: string; summary: string; takeaways?: string[]; verdict?: Verdict; verification?: { checked: number; unmatched: string[] }; insights: string[]; findings: string[]; recommendations: { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low'; timeline?: string; kpi?: string; impact?: string }[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string }
-export interface ReviewGlanceAI { headline: string; tagline: string; summary: string; takeaways?: string[]; verification?: { checked: number; unmatched: string[] }; insights: string[]; highlights: { section: string; text: string }[]; watch: string[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string }
-export interface ReviewAI { glance?: ReviewGlanceAI; sections: Record<string, ReviewSectionAI>; extras?: { pins?: unknown[]; notes?: unknown[]; speaker?: Record<string, string>; ink?: unknown[] }; verification?: { checked: number; unmatched: string[] } }
+export interface ReviewSectionAI { title?: string; lead?: string; headline: string; summary: string; takeaways?: string[]; verdict?: Verdict; verification?: { checked: number; unmatched: string[] }; insights: string[]; findings: string[]; recommendations: { title: string; detail: string; owner: string; priority: 'high' | 'medium' | 'low'; timeline?: string; kpi?: string; impact?: string }[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string;
+  /** ids of the one or two visuals that carry the argument */
+  show?: string[];
+  investigate?: string[]; layout?: ReviewLayout; edited?: boolean }
+export interface ReviewGlanceAI { headline: string; tagline: string; summary: string; takeaways?: string[]; verification?: { checked: number; unmatched: string[] }; insights: string[]; highlights: { section: string; text: string }[]; watch: string[]; notes: Record<string, string>; model?: string; source: 'ai' | 'rules'; at: string; layout?: ReviewLayout; edited?: boolean }
+/** What an admin changed by hand in one part. Keys: `kpi:<id>`, `panel:<id>`, `area:<section>`, or a block name such as `summary`. */
+export interface ReviewLayout { hidden?: string[]; panels?: string[]; kpis?: string[]; labels?: Record<string, string>; blocks?: Record<string, unknown>[] }
+/** What an admin changed about the document as a whole. */
+export interface ReviewDocEdits { photo?: number; labels?: Record<string, string>; hidden?: string[]; order?: string[]; custom?: { id: string; title: string }[]; edited?: boolean; at?: string }
+export interface ReviewAI { doc?: ReviewDocEdits; glance?: ReviewGlanceAI; sections: Record<string, ReviewSectionAI>; extras?: { pins?: unknown[]; notes?: unknown[]; speaker?: Record<string, string>; ink?: unknown[] }; verification?: { checked: number; unmatched: string[] } }
 
 const cache = new Map<string, { review: Review; report: Report }>();
 export const getReview = (id: string) => cache.get(id);
@@ -135,6 +146,7 @@ const tbl = (s: ReportSection | undefined, re: RegExp) => s?.tables.find((t) => 
 
 /* ── rule-based notes: every chart and table carries a sentence of reading ── */
 function chartNote(c: ReportChart): string {
+  if (c.seriesBy === 'period') return '';   // two periods side by side must not be added up
   const r = c.result;
   const m = r.columns.find((x) => x.kind === 'metric' && (!c.y?.length || c.y.includes(x.key)));
   const dim = r.columns.find((x) => x.kind === 'period') ?? r.columns.find((x) => x.kind === 'dimension' && x.key !== c.seriesBy);
@@ -231,9 +243,10 @@ export async function buildReview(raw: unknown): Promise<Review> {
   const report = await buildReport({ start: req.start, end: req.end, locations: req.locations, kind: 'custom', depth: 'detailed', audience: 'leadership', title: 'Executive Performance Review',
     topics: ['sales', 'new_clients', 'leads', 'trainers', 'classes', 'formats', 'churn', 'late', ...(multi ? ['studios'] : [])] });
   const P = report.period;
-  const [attX, funX, clsX, trSc, fmX, prods, disc, trCh, retX] = await Promise.all([attendanceExtras(req), funnelExtras(req), classExtras(req), trainerScorecard(req), formatComparison(req), productList(req),
+  const [attX, funX, clsX, trSc, fmX, prods, disc, trCh, retX, mbX] = await Promise.all([attendanceExtras(req), funnelExtras(req), classExtras(req), trainerScorecard(req), formatComparison(req), productList(req),
     discountAnalysis(req).catch((e) => { log.warn({ err: (e as Error).message }, 'discount analysis failed'); return null; }),
-    trainerChanges(req).catch((e) => { log.warn({ err: (e as Error).message }, 'trainer changes failed'); return null; }), retentionExtras(req)]);
+    trainerChanges(req).catch((e) => { log.warn({ err: (e as Error).message }, 'trainer changes failed'); return null; }), retentionExtras(req),
+    memberBehaviour(req, P).catch((e) => { log.warn({ err: (e as Error).message }, 'member behaviour failed'); return null; })]);
   const S = { sales: sec(report, 'sales'), nc: sec(report, 'new_clients'), leads: sec(report, 'leads'), tr: sec(report, 'trainers'), cl: sec(report, 'classes'), fm: sec(report, 'formats'), ch: sec(report, 'churn'), late: sec(report, 'late'), st: sec(report, 'studios') };
   const sections: ReviewSection[] = [];
   const SC = { kpis: report.scorecard };
@@ -248,7 +261,7 @@ export async function buildReview(raw: unknown): Promise<Review> {
   const push = (id: ReviewSectionId, x0: Omit<ReviewSection, 'id' | 'title' | 'icon' | 'lead' | 'kicker' | 'notes' | 'ruleFindings'>, extraFind: string[] = []) => {
     let x = x0;
     const meta = REVIEW_SECTIONS.find((m) => m.id === id)!;
-    // hero shows a full 10-card grid: top up with related metrics from the same areas of the report
+    // related metrics from the same areas of the report: the page shows a few, an admin can add the rest
     const seen = new Set(x.kpis.map((k) => k.id));
     const extra = (POOL[id] ?? []).flatMap((p) => p?.kpis ?? []).filter((k) => k.value !== null && !seen.has(k.id) && seen.add(k.id));
     x = { ...x, kpis: [...x.kpis, ...extra].slice(0, Math.max(10, x.kpis.length)) };
@@ -270,6 +283,8 @@ export async function buildReview(raw: unknown): Promise<Review> {
     tables: [...attX.tables, ...(S.late?.tables.slice(0, 1) ?? [])],
     index: { value: idx, parts, note: 'Attendance index = 40% show-up rate + 30% booking fill + 30% bookings kept (not late-cancelled), on a 0–100 scale.' },
   });
+
+  if (mbX?.kpis.length) push('members', { kpis: mbX.kpis, charts: mbX.charts, tables: mbX.tables, investigate: mbX.investigate }, mbX.investigate.map((x) => x.finding));
 
   push('funnel', {
     kpis: [...pickK(S.leads?.kpis ?? [], ['leads', 'lead_to_trial_rate', 'lead_conversion_rate']), ...crmCpl(S.leads?.kpis ?? []), ...pickK(S.nc?.kpis ?? [], ['new_clients', 'second_visit_rate', 'conversion_rate', 'retention_rate', 'avg_days_to_convert', 'new_client_avg_ltv'])],
@@ -297,7 +312,10 @@ export async function buildReview(raw: unknown): Promise<Review> {
 
   const { integrity, dataThrough, caveats } = await integrityFor(req, P);
   const id = `rv_${crypto.randomUUID().slice(0, 10)}`;
-  const review: Review = { id, generatedAt: new Date().toISOString(), dataVersion: report.dataVersion, dataThrough, integrity, caveats, request: req, period: P, scope: report.scope, cover: { photo: Math.floor(Math.random() * 9), headlineKpis: report.headline.slice(0, 4) }, glance, sections, scorecard: report.scorecard, studios: report.studios ?? S.st?.tables[0], brief: briefVerdict(sections, P, kpiIndex) };
+  // one metric can be weak in several areas; its action is listed once, where it appears first
+  const given = new Set<string>();
+  for (const x of sections) { const fresh = x.ruleActions?.filter((r) => !given.has(r.title)); if (fresh?.length) x.ruleActions = fresh; x.ruleActions?.forEach((r) => given.add(r.title)); }
+  const review: Review = { id, generatedAt: new Date().toISOString(), dataVersion: report.dataVersion, dataThrough, integrity, caveats, request: req, period: P, scope: report.scope, cover: { photo: 0, headlineKpis: report.headline.slice(0, 4) }, glance, sections, scorecard: report.scorecard, studios: report.studios ?? S.st?.tables[0], brief: briefVerdict(sections, P, kpiIndex) };
   cache.set(id, { review, report });
   if (cache.size > 30) cache.delete(cache.keys().next().value!);
   return review;
@@ -317,6 +335,7 @@ function cLines(c: ReportChart) {
   return r.rows.slice(0, 40).map((row) => `${dims.map((d) => String(row[d.key]).slice(0, 24)).join('/')}: ${m.map((x) => `${x.label} ${fmtVal(Number(row[x.key]), x.format ?? 'number')}`).join(', ')}`).join('; ');
 }
 const FOCUS: Record<string, string> = {
+  members: 'Focus: behaviour, not totals. Compare the groups (new, back after a break, occasional, regular, loyal): what each does, what it is worth, how clients move between groups, how soon new clients return, and habits that differ. Say what separates clients who become regulars from those who do not, as an association. Then use the PATTERNS TO INVESTIGATE: explain which matter most and why. Never describe a group as a failing of its members.',
   sales: 'Focus: revenue vs net, paying clients, ATV, product-family mix, top and bottom products, self-serve vs staff sales; explain whether growth is volume- or price-led. DISCOUNTS (mandatory): compare discounted vs full-price sales (revenue, ATV, depth, new-client share, 90-day repeat rate), name the best and worst codes from the discount-code table, quantify the revenue boost and discount cost, and state plainly whether discounting is profitable using the DISCOUNT VERDICT — then recommend which codes to keep, cap or retire.',
   attendance: 'Focus: total visits and growth, unique visiting members and visits per member, free vs paid visits, bookings, show-up and late cancels, sessions, class average, fill / capacity use, empty sessions; weekday vs weekend, morning vs evening, best and worst days and slots.',
   funnel: 'Focus: leads by source and their quality, lead→trial→paid rates, speed to convert, second-visit rate, newcomer journeys by first-visit type, first classes visited, hosted-class performance, follow-up by associate, where the funnel leaks and what each leak is worth.',
@@ -335,6 +354,8 @@ function sectionDigest(rv: Review, s: ReviewSection) {
   s.spotlight?.forEach((t) => L.push(`TOP DRAW: ${t.name} avg ${fmtVal(t.avg, 'decimal')} over ${t.classes} classes, fill ${fmtVal(t.fill, 'percent')}`));
   s.formats?.forEach((f) => L.push(`FORMAT ${f.format}: ${f.kpis.map((k) => `${k.label} ${fmtVal(k.value, k.format)} (${fmtChg(k)})`).join('; ')}`));
   if (s.heatmap) { const cells = Object.entries(s.heatmap.cells).filter(([, c]) => c.classes >= 3 && c.fill !== null).sort((a, b) => (b[1].fill ?? 0) - (a[1].fill ?? 0)); L.push('BEST SLOTS: ' + cells.slice(0, 5).map(([k, c]) => `${k.replace('|', ' ')} ${fmtVal(c.fill, 'percent')}`).join('; ')); L.push('WEAKEST SLOTS: ' + cells.slice(-5).map(([k, c]) => `${k.replace('|', ' ')} ${fmtVal(c.fill, 'percent')}`).join('; ')); }
+  s.investigate?.forEach((x) => L.push(`PATTERN TO INVESTIGATE: ${x.title}. ${x.finding} Check: ${x.check}`));
+  panelsOf(s).forEach(([id, t]) => L.push(`PANEL ${id} "${t}" (figures above)`));
   s.charts.forEach((c) => L.push(`CHART ${c.id} "${c.title}": ${cLines(c)}`));
   s.tables.forEach((t) => L.push(`TABLE ${t.id} "${t.title}": ${tLines(t)}`));
   if (s.verdict) L.push(`\nANALYST PRE-READ (computed — this verdict is final and is printed next to your text): VERDICT ${s.verdict.label}. ${s.verdict.why}`);
@@ -356,10 +377,14 @@ function glanceDigest(rv: Review) {
   if (rv.studios) L.push(`STUDIOS: ${tLines(rv.studios)}`);
   return L.join('\n');
 }
-const notesSchema = (ids: string[]) => ({ type: 'object', description: "One detailed note (70–110 words) per chart/table id, in exactly three parts separated by ' | ' — 'Shows: <what the visual shows, naming the specific leaders, laggards and figures>' | 'Why it matters: <the business implication, with comparisons>' | 'Action: <one concrete next step with an owner>'.", properties: Object.fromEntries(ids.map((id) => [id, { type: 'string' }])), required: ids });
-const recSchema = { type: 'array', description: '3–5 recommendations, ranked by impact. Each is a specific, testable change grounded in a finding — never generic.', items: { type: 'object', properties: {
+/** A review part is read in about a minute, so every field has a tight length. */
+const visualsSchema = (max: number) => ({ type: 'array', description: `The ${max === 1 ? 'one visual' : `one or two visuals (never more than ${max})`} that best prove this part's argument. Choose from the CHART, TABLE and PANEL ids in the digest. Leave the rest out.`, items: { type: 'object', properties: {
+  id: { type: 'string', description: 'The id exactly as given in the digest.' },
+  reading: { type: 'string', description: 'One or two sentences (at most 40 words): the conclusion the reader should draw from it, then the figure that shows it. Not a description of the chart.' },
+}, required: ['id', 'reading'] } });
+const recSchema = { type: 'array', description: 'Two or three actions, ranked by impact. Each follows from a takeaway above and is specific enough to start tomorrow. Two strong actions beat three weak ones.', items: { type: 'object', properties: {
   title: { type: 'string', description: 'Imperative, specific action (≤ 12 words), e.g. "Move Tue 7:15 powerCycle to 6:30 and swap to Kajol".' },
-  detail: { type: 'string', description: '40–70 words: the evidence behind it, exactly what to do, and the expected effect.' },
+  detail: { type: 'string', description: '25–45 words: what exactly to do, where or with whom, and the evidence that makes it worth doing.' },
   owner: { type: 'string', enum: [...ROLES], description: 'The single accountable role — exactly one of the listed roles, never anything else.' },
   priority: { type: 'string', enum: ['high', 'medium', 'low'] },
   timeline: { type: 'string', description: 'When, e.g. "Next 2 weeks", "By end of month", "This quarter".' },
@@ -392,6 +417,10 @@ HOW TO ANALYSE
 5. Quantify the stake wherever the digest allows (₹, visits, clients, seats): "worth ~₹X a month", "~N empty seats a week". Label any derived figure with "~" and show the arithmetic basis briefly.
 
 HOW TO WRITE
+- This is a concise report for people with little time. Keep every field within its stated length. Say each point once, in the place it matters most; never restate a card, a table or another field.
+- Explain before you recommend: the reader must understand what the figures mean from your words alone, without studying a table.
+- Use short plain sentences. Spell out what a measure means the first time it is not obvious. Avoid jargon, metaphors and dashes used as punctuation.
+- An action without a name, a place, a number or a date is not an action. Say which class, studio, source, trainer or client group, what to change, and how you will know it worked.
 - Use ONLY figures present in the digest, copied exactly as formatted; never invent numbers, names or dates.
 - Be specific: name the products, trainers, classes, slots, days, sources, associates, memberships and studios involved.
 - Lead with the conclusion, then the evidence, then the implication ("so what").
@@ -421,26 +450,39 @@ CONSISTENCY (the report is audited line by line — a figure that disagrees with
 - Elegant, decisive British/Indian English for the MD; plain sentences, no markdown, no emojis, no bold. Call the tool exactly once.`;
 
 const todayIST = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
-async function callTool<T>(tool: Anthropic.Tool, content: string, tier: Tier): Promise<{ out: T; model: string } | null> {
+/** House knowledge changes rarely and every part of a review is sent the same copy, so it sits in the cached system prompt. */
+async function systemBlocks(): Promise<Anthropic.TextBlockParam[]> {
+  const brand = await brandContext().catch(() => '');
+  return [{ type: 'text', text: `${SYSTEM}${brand ? `\n\nBACKGROUND ON THE BUSINESS (use it to interpret the figures; figures come only from the digest)\n${brand.slice(0, 40000)}` : ''}`, cache_control: { type: 'ephemeral' } }];
+}
+/** `shared` is the same for every section of a review (cached); `own` is this part's digest. */
+async function callTool<T>(tool: Anthropic.Tool, shared: string, own: string, ok: (x: Partial<T>) => boolean): Promise<{ out: T; model: string } | null> {
   if (!config.anthropicKey) return null;
-  content = `TODAY: ${todayIST()} (the report is written and read from today; every deadline must fall after this date).\n\n${content}`;
   const client = new Anthropic({ apiKey: config.anthropicKey });
-  let order = fallbackOrder(tier);
-  let forced = true;   // newer models reject a forced tool_choice; fall back to 'auto' + an explicit instruction
-  while (order.length) {
-    const model = MODELS[order[0]];
-    try {
-      const msg = await client.messages.stream({ model: model.id, max_tokens: 16000, system: SYSTEM, tools: [tool],
-        tool_choice: forced ? { type: 'tool', name: tool.name } : { type: 'auto' },
-        messages: [{ role: 'user', content: forced ? content : `${content}\n\nRespond only by calling the ${tool.name} tool, exactly once.` }] } as Anthropic.MessageStreamParams).finalMessage();
-      const tu = msg.content.find((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use');
-      if (!tu) throw new Error('no tool output');
-      return { out: tu.input as T, model: model.label };
-    } catch (e) {
-      const m = (e as Error).message; log.warn({ model: model.id, err: m.slice(0, 200) }, 'review AI failed');
-      if (forced && /tool_choice/i.test(m)) { forced = false; continue; }
-      if (isNotFound(m)) { if (markMissing(model.id, order[0])) continue; }
-      order = order.slice(1);
+  const system = await systemBlocks();
+  const content: Anthropic.TextBlockParam[] = [
+    { type: 'text', text: `TODAY: ${todayIST()} (the report is written and read from today; every deadline must fall after this date).\n\n${shared}`, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: `${own}\n\nRespond only by calling the ${tool.name} tool, exactly once.` }];
+  for (const id of reviewModels().slice(0, 4)) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const think = thinkParams(id, 'deep', 12000);
+        // the current models do not accept a forced tool, so the instruction above names it
+        const msg = await client.messages.stream({ model: id, ...think, ...(think.output_config ? { output_config: { effort: REVIEW_EFFORT } } : {}), system, tools: [tool], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content }] } as Anthropic.MessageStreamParams).finalMessage();
+        const out = msg.content.find((c): c is Anthropic.ToolUseBlock => c.type === 'tool_use')?.input as Partial<T> | undefined;
+        if (msg.stop_reason !== 'tool_use' || !out || !ok(out)) {
+          log.warn({ model: id, stop: msg.stop_reason }, 'review AI returned no usable text');
+          if (msg.stop_reason === 'refusal') break;
+          continue;
+        }
+        log.info({ model: id, tool: tool.name, in: msg.usage.input_tokens, cached: msg.usage.cache_read_input_tokens, out: msg.usage.output_tokens }, 'review part written');
+        return { out: out as T, model: id };
+      } catch (e) {
+        const m = (e as Error).message; log.warn({ model: id, err: m.slice(0, 200) }, 'review AI failed');
+        if (isNotFound(m)) { dropModel(id); break; }
+        if (noteThinkingError(id, m)) continue;
+        break;
+      }
     }
   }
   return null;
@@ -453,7 +495,7 @@ export function rulesSection(s: ReviewSection, caveats: string[] = []): ReviewSe
   const lead = tk.find((_, i) => (s.takeaways ?? [])[i].kind !== 'caveat');
   const headline = s.verdict ? `${s.verdict.label}: ${lead ?? s.verdict.why}` : (s.ruleFindings[0] ?? s.lead);
   return { headline, summary: [s.verdict?.why, ...tk.slice(0, 3)].filter(Boolean).join(' '), takeaways: tk, verdict: s.verdict,
-    insights: tk.length ? tk.slice(0, 4) : s.ruleFindings.slice(0, 3), findings: [...s.ruleFindings, ...caveats.slice(0, 1)], recommendations: s.ruleActions ?? [], notes: s.notes, source: 'rules', at: now() };
+    insights: tk.length ? tk.slice(0, 4) : s.ruleFindings.slice(0, 3), findings: [...s.ruleFindings, ...caveats.slice(0, 1)], recommendations: s.ruleActions ?? [], investigate: (s.investigate ?? []).map((x) => `${x.finding} ${x.check}`), notes: s.notes, source: 'rules', at: now() };
 }
 export function rulesGlance(rv: Review): ReviewGlanceAI {
   const P = rv.period; const rev = rv.scorecard.find((k) => k.id === 'revenue');
@@ -483,51 +525,64 @@ export function futureTimeline(t: string | undefined, priority: string | undefin
   const due = new Date(Date.parse(today) + days * 86400_000);
   return `By ${due.getUTCDate()} ${due.toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' })} ${due.getUTCFullYear()}`;
 }
-export async function writeSection(rv: Review, sid: string, tier: Tier = 'balanced'): Promise<ReviewSectionAI> {
+/** Panels that are not plain charts or tables. The ids match the ones the page uses. */
+const panelsOf = (s: ReviewSection): [string, string][] => [...(s.funnels?.length ? [['fn', 'Funnels'] as [string, string]] : []), ...(s.heatmap?.rows.length ? [['hm', 'Fill rate by weekday and hour'] as [string, string]] : []), ...(s.formats?.length ? [['fm', 'Format by format'] as [string, string]] : []), ...(s.discounts ? [['dc', 'Discount economics'] as [string, string]] : [])];
+const visualsOut = (v: unknown, ids: string[], max: number) => {
+  const ok = (Array.isArray(v) ? v : []).filter((x): x is { id: string; reading: string } => !!x && ids.includes(x.id) && typeof x.reading === 'string').filter((x, i, a) => a.findIndex((y) => y.id === x.id) === i).slice(0, max);
+  return { show: ok.map((x) => x.id), notes: Object.fromEntries(ok.map((x) => [x.id, x.reading])) };
+};
+/** What the writer of any section needs to know about the rest of the review. */
+export interface WriteContext { glance?: ReviewGlanceAI; previous?: { label: string; actions: string[] } }
+function sharedContext(rv: Review, cx: WriteContext) {
+  return [`THE WHOLE REVIEW (context: use it to connect this part to the others)\n${glanceDigest(rv)}`,
+    cx.previous?.actions.length ? `ACTIONS AGREED IN THE PREVIOUS REVIEW (${cx.previous.label}). Where a figure shows whether one worked, say so; do not repeat an action without saying why it is still open.\n${cx.previous.actions.map((x) => `- ${x}`).join('\n')}` : '',
+    cx.glance?.source === 'ai' ? `EXECUTIVE SUMMARY ALREADY WRITTEN (stay consistent with it, do not repeat its sentences)\n${cx.glance.headline}\n${cx.glance.summary}\n${(cx.glance.takeaways ?? []).map((t) => `- ${t}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+}
+const SECTION_TOOL: Anthropic.Tool = { name: 'write_section', description: 'Write one section of the review.', input_schema: { type: 'object', properties: {
+  headline: { type: 'string', description: 'One sentence, at most 25 words: what this section concludes, with its key number.' },
+  summary: { type: 'string', description: 'What the data says: 60–90 words in one paragraph. Explain what happened, the most likely reason and what it means for the business. Use three or four figures at most.' },
+  takeaways: { type: 'array', items: { type: 'string' }, description: 'Exactly 3 takeaways, at most 35 words each. First sentence: the conclusion. Second sentence: the evidence. Each must add something the summary does not say, such as a link between measures, a shift in mix, an outlier or a contradiction.' },
+  recommendations: recSchema, visuals: visualsSchema(2),
+  investigate: { type: 'array', items: { type: 'string' }, description: 'Up to 2 open questions the data raises but cannot answer (for member behaviour, up to 5). Each: the odd pattern with its figure, then what to check. Leave empty when nothing is genuinely odd.' },
+}, required: ['headline', 'summary', 'takeaways', 'recommendations', 'visuals', 'investigate'] } as Anthropic.Tool['input_schema'] };
+export async function writeSection(rv: Review, sid: string, cx: WriteContext = {}): Promise<ReviewSectionAI> {
   const s = rv.sections.find((x) => x.id === sid);
   if (!s) throw new Error('Unknown section');
-  const ids = [...s.charts.map((c) => c.id), ...s.tables.map((t) => t.id)];
-  const tool: Anthropic.Tool = { name: 'write_section', description: 'Write the commentary for one review section.', input_schema: { type: 'object', properties: {
-    headline: { type: 'string', description: 'One decisive sentence (≤ 28 words): the chapter\'s single most important story, with its key number and direction vs baseline.' },
-    takeaways: { type: 'array', items: { type: 'string' }, description: '3 takeaways, each: the conclusion → the evidence (digest figures) → the implication. These are what a CEO remembers. No bare numbers.' },
-    summary: { type: 'string', description: '140–200 words in 2–3 short paragraphs (blank line between). Paragraph 1: the verdict and the numbers vs all three baselines. Paragraph 2: the drivers (decomposed), naming entities. Paragraph 3: the implication and what to watch next.' },
-    insights: { type: 'array', items: { type: 'string' }, description: '4–6 non-obvious insights a template would miss: cross-metric connections, mix shifts, outliers, inflection points, contradictions, small-sample warnings. Each 25–45 words with numbers.' },
-    findings: { type: 'array', items: { type: 'string' }, description: '5–7 evidence findings, each as observation → evidence (numbers, named entities) → so what. 25–45 words each.' },
-    recommendations: recSchema, notes: notesSchema(ids),
-  }, required: ['headline', 'takeaways', 'summary', 'insights', 'findings', 'recommendations', 'notes'] } as Anthropic.Tool['input_schema'] };
-  const res = await callTool<Partial<Omit<ReviewSectionAI, 'verdict'>>>(tool, sectionDigest(rv, s), tier);
+  const ids = [...s.charts.map((c) => c.id), ...s.tables.map((t) => t.id), ...panelsOf(s).map(([id]) => id)];
+  type Out = Omit<ReviewSectionAI, 'verdict'> & { visuals?: unknown };
+  const res = await callTool<Out>(SECTION_TOOL, sharedContext(rv, cx), sectionDigest(rv, s), (o) => !!o.headline && !!o.summary && strs(o.takeaways).length > 0);
   const fb = rulesSection(s, rv.caveats);
   if (!res) return fb;
   const o = res.out;
-  const notes = typeof o.notes === 'object' && o.notes ? Object.fromEntries(Object.entries(o.notes).filter(([k, v]) => ids.includes(k) && typeof v === 'string')) : {};
-  const recs = (Array.isArray(o.recommendations) ? o.recommendations : []).filter((r) => r && r.title).map((r) => ({ ...r, owner: normaliseOwner(r.owner), timeline: futureTimeline(r.timeline, r.priority) }));
-  const out: ReviewSectionAI = { headline: o.headline || fb.headline, summary: o.summary || fb.summary, takeaways: strs(o.takeaways).length ? strs(o.takeaways) : fb.takeaways,
+  const vis = visualsOut(o.visuals, ids, 2);
+  const recs = (Array.isArray(o.recommendations) ? o.recommendations : []).filter((r) => r && r.title).slice(0, 3).map((r) => ({ ...r, owner: normaliseOwner(r.owner), timeline: futureTimeline(r.timeline, r.priority) }));
+  const out: ReviewSectionAI = { headline: o.headline, summary: o.summary, takeaways: strs(o.takeaways).slice(0, 3),
     verdict: s.verdict,   // computed, never the writer's
-    insights: strs(o.insights), findings: strs(o.findings).length ? strs(o.findings) : fb.findings,
-    recommendations: recs.length ? recs : fb.recommendations, notes: { ...s.notes, ...notes }, model: res.model, source: 'ai', at: now() };
-  out.verification = verifyAgainst([s, rv.caveats], [out.headline, out.summary, ...(out.takeaways ?? []), ...out.insights, ...out.findings, ...out.recommendations.map((r) => r.detail), ...Object.values(notes)].join('\n'));
+    insights: [], findings: [], investigate: strs(o.investigate).slice(0, sid === 'members' ? 5 : 2), ...(vis.show.length ? { show: vis.show } : {}),
+    recommendations: recs.length ? recs : fb.recommendations, notes: { ...s.notes, ...vis.notes }, model: res.model, source: 'ai', at: now() };
+  out.verification = verifyAgainst([s, rv.caveats, rv.scorecard, rv.sections.map((x) => x.kpis)], [out.headline, out.summary, ...(out.takeaways ?? []), ...(out.investigate ?? []), ...out.recommendations.map((r) => r.detail), ...Object.values(vis.notes)].join('\n'));
   return out;
 }
-export async function writeGlance(rv: Review, tier: Tier = 'balanced'): Promise<ReviewGlanceAI> {
-  const ids = [...rv.glance.charts.map((c) => c.id), ...rv.glance.tables.map((t) => t.id)];
+export async function writeGlance(rv: Review, cx: WriteContext = {}): Promise<ReviewGlanceAI> {
+  const ids = rv.glance.charts.map((c) => c.id);
   const secIds = rv.sections.map((s) => s.id);
-  const tool: Anthropic.Tool = { name: 'write_glance', description: 'Write the cover headline and the At a glance page.', input_schema: { type: 'object', properties: {
-    headline: { type: 'string', description: 'The review\'s main headline: one sentence that states a CONCLUSION (is the business on or off course, and why) with its number — a verdict, not a data recital.' },
-    tagline: { type: 'string', description: '4–8 words capturing the period\'s mood.' },
-    takeaways: { type: 'array', items: { type: 'string' }, description: 'The 3–5 conclusions leadership must leave with — each a judgement plus its evidence and implication, prioritised by business impact. No bare numbers.' },
-    summary: { type: 'string', description: '220–300 words in 3 short paragraphs (blank line between). 1: the verdict on the period with the 3–4 numbers that matter most vs baselines. 2: the causal story connecting sales, attendance, funnel, classes, trainers, formats and churn. 3: the two or three DECISIONS senior management must take now to correct course, each with the number it is meant to move and what is at stake if nothing changes. Be conclusive: say what the data means and what to do, never just restate figures.' },
-    insights: { type: 'array', items: { type: 'string' }, description: '6 non-obvious insights that connect chapters (e.g. pricing ↔ conversion, schedule ↔ fill, leads ↔ new clients), each 25–45 words with numbers, and each ending in its implication for leadership (what it means / what to do).' },
-    highlights: { type: 'array', description: 'One key finding per section, in order.', items: { type: 'object', properties: { section: { type: 'string', enum: secIds }, text: { type: 'string' } }, required: ['section', 'text'] } },
-    watch: { type: 'array', items: { type: 'string' }, description: '3–5 risks or early-warning signals to monitor next period, each with the metric and threshold that would trigger action.' }, notes: notesSchema(ids),
-  }, required: ['headline', 'tagline', 'takeaways', 'summary', 'insights', 'highlights', 'watch', 'notes'] } as Anthropic.Tool['input_schema'] };
-  const res = await callTool<Partial<ReviewGlanceAI>>(tool, glanceDigest(rv), tier);
+  const tool: Anthropic.Tool = { name: 'write_glance', description: 'Write the cover headline and the executive summary.', input_schema: { type: 'object', properties: {
+    headline: { type: 'string', description: 'The main headline: one sentence, at most 28 words, that states a conclusion (is the business on course, and why) with its number.' },
+    tagline: { type: 'string', description: 'One short sentence under the headline: the decision the period calls for.' },
+    summary: { type: 'string', description: '90–130 words in two short paragraphs (blank line between). First: the verdict on the period and the chain of causes across areas. Second: what leadership must decide now and what is at stake.' },
+    takeaways: { type: 'array', items: { type: 'string' }, description: 'Exactly 4 conclusions, at most 35 words each, ranked by business impact. First sentence: the conclusion. Second: the evidence. Prefer ones that connect two areas.' },
+    insights: { type: 'array', items: { type: 'string' }, description: '3 less obvious links between areas (e.g. schedule and fill, leads and new clients), at most 35 words each, not already in the takeaways.' },
+    highlights: { type: 'array', description: 'One line per section, in order, at most 22 words: what happened there and why it matters.', items: { type: 'object', properties: { section: { type: 'string', enum: secIds }, text: { type: 'string' } }, required: ['section', 'text'] } },
+    watch: { type: 'array', items: { type: 'string' }, description: '3 early-warning signals for next period, at most 25 words each, with the metric and the level that should trigger action.' }, visuals: visualsSchema(2),
+  }, required: ['headline', 'tagline', 'summary', 'takeaways', 'insights', 'highlights', 'watch', 'visuals'] } as Anthropic.Tool['input_schema'] };
+  const res = await callTool<ReviewGlanceAI & { visuals?: unknown }>(tool, sharedContext(rv, { previous: cx.previous }), 'Write the cover headline and the executive summary of this review.', (o) => !!o.headline && !!o.summary);
   const fb = rulesGlance(rv);
   if (!res) return fb;
-  const o = res.out;
-  const out: ReviewGlanceAI = { headline: o.headline || fb.headline, tagline: o.tagline || fb.tagline, summary: o.summary || fb.summary, takeaways: strs(o.takeaways).length ? strs(o.takeaways) : fb.takeaways, insights: strs(o.insights).length ? strs(o.insights) : fb.insights,
+  const o = res.out; const vis = visualsOut(o.visuals, ids, 2);
+  const out: ReviewGlanceAI = { headline: o.headline, tagline: o.tagline || fb.tagline, summary: o.summary, takeaways: strs(o.takeaways).length ? strs(o.takeaways).slice(0, 5) : fb.takeaways, insights: strs(o.insights).slice(0, 4),
     highlights: (Array.isArray(o.highlights) ? o.highlights : []).filter((h) => h && secIds.includes(h.section as ReviewSectionId)), watch: [...new Set([...(rv.caveats ?? []), ...strs(o.watch)])],
-    notes: { ...rv.glance.notes, ...(typeof o.notes === 'object' && o.notes ? Object.fromEntries(Object.entries(o.notes).filter(([k, v]) => ids.includes(k) && typeof v === 'string')) : {}) }, model: res.model, source: 'ai', at: now() };
-  out.verification = verifyAgainst([rv.scorecard, rv.glance, rv.studios, rv.caveats, rv.sections.map((s) => [s.kpis, s.takeaways, s.verdict])], [out.headline, out.summary, ...(out.takeaways ?? []), ...out.insights, ...out.highlights.map((h) => h.text), ...out.watch].join('\n'));
+    notes: { ...rv.glance.notes, ...vis.notes }, model: res.model, source: 'ai', at: now() };
+  out.verification = verifyAgainst([rv.scorecard, rv.glance, rv.studios, rv.caveats, rv.sections.map((s) => [s.kpis, s.takeaways, s.verdict, s.investigate])], [out.headline, out.summary, ...(out.takeaways ?? []), ...out.insights, ...out.highlights.map((h) => h.text), ...out.watch].join('\n'));
   return out;
 }
 /** Every figure in AI text must exist in the computed data the writer was given (KPIs, baselines, tables, charts). */
@@ -541,8 +596,9 @@ export function reviewContext(rv: Review, ai: ReviewAI): string {
     const a = ai.sections?.[s.id];
     L.push(`\nCHAPTER ${s.id} — ${a?.title ?? s.title}`);
     s.kpis.forEach((k) => L.push('- ' + kLine(k, rv.period)));
+    s.investigate?.forEach((x) => L.push(`TO INVESTIGATE: ${x.finding} ${x.check}`));
     s.tables.slice(0, 4).forEach((t) => L.push(`TABLE "${t.title}": ${tLines(t)}`));
-    if (a) { L.push(`HEADLINE: ${a.headline}`, `SUMMARY: ${a.summary}`, ...a.findings.map((f) => `FINDING: ${f}`), ...a.recommendations.map((r) => `ACTION (${r.priority}, ${r.owner}): ${r.title} — ${r.detail}`)); }
+    if (a) { L.push(`HEADLINE: ${a.headline}`, `SUMMARY: ${a.summary}`, ...(a.takeaways ?? []).map((f) => `TAKEAWAY: ${f}`), ...(a.findings ?? []).map((f) => `FINDING: ${f}`), ...(a.recommendations ?? []).map((r) => `ACTION (${r.priority}, ${r.owner}): ${r.title} — ${r.detail}`)); }
   }
   if (ai.glance) L.push(`\nEXECUTIVE SUMMARY: ${ai.glance.summary}`);
   const t = L.join('\n');

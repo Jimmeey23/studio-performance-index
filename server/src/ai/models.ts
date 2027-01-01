@@ -13,7 +13,7 @@ const env = (k: string, d: string) => process.env[k] || d;
 const DEFAULTS: Record<Tier, string[]> = {
   fast: ['claude-haiku-5-5', 'claude-haiku-4-5'],
   balanced: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-sonnet-4-5'],
-  deep: ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-6', 'claude-opus-4-5'],
+  deep: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-6', 'claude-opus-4-5'],
 };
 const ENV_KEY: Record<Tier, string> = { fast: 'ANTHROPIC_MODEL_FAST', balanced: 'ANTHROPIC_MODEL_BALANCED', deep: 'ANTHROPIC_MODEL_DEEP' };
 const LABEL: Record<Tier, string> = { fast: 'Haiku', balanced: 'Sonnet', deep: 'Opus' };
@@ -27,6 +27,10 @@ const candidates = (t: Tier) => {
 };
 /** The model id to use for a tier right now (first candidate the key hasn't rejected). */
 export const modelFor = (t: Tier) => { const id = candidates(t).find((x) => !missing.has(x)) ?? candidates(t)[0]; return { id, label: LABEL[t] }; };
+/** The performance review is written by one model of its own, whatever the tiers above are set to. */
+export const REVIEW_EFFORT = env('AI_EFFORT_REVIEW', 'high') as 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export const reviewModels = () => [...new Set([...env('ANTHROPIC_MODEL_REVIEW', '').split(',').map((x) => x.trim()).filter(Boolean), 'claude-opus-5-6', ...candidates('deep')])].filter((x) => !missing.has(x));
+export const dropModel = (id: string) => { missing.add(id); };
 /** Record a 404; returns true when the same tier still has another candidate to try. */
 export function markMissing(id: string, t: Tier) { missing.add(id); return candidates(t).some((x) => !missing.has(x)); }
 export const isNotFound = (msg: string) => /not_found_error|\b404\b/.test(msg);
